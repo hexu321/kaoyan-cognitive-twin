@@ -1,0 +1,3 @@
+interface:
+  display_name: "数学真题认知镜像评测"
+  short_description: "精确筛选 Canvas 后，在隔离答案的条件下模拟用户能否解题"

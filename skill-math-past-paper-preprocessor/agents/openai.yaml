@@ -1,0 +1,3 @@
+interface:
+  display_name: "数学真题逐题预处理"
+  short_description: "逐题配对真题与官方解析并生成统一 Obsidian 真题文件"
