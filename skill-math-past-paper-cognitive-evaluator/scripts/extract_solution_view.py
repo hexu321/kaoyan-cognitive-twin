@@ -30,11 +30,17 @@ def extract_optional_section(text: str, heading: str) -> str:
     return ""
 
 
-def baseline_is_frozen(state_path: Path, question_id: str) -> bool:
+def baseline_is_frozen(state_path: Path, question_id: str, evaluation_id: str | None = None) -> bool:
     if not state_path.is_file():
         return False
     data = json.loads(state_path.read_text(encoding="utf-8"))
     record = data.get("questions", {}).get(question_id, {})
+    if evaluation_id:
+        return any(
+            item.get("evaluation_id") == evaluation_id and item.get("baseline_frozen") is True
+            for item in record.get("current_evaluations", [])
+            if isinstance(item, dict)
+        )
     return record.get("baseline_frozen") is True
 
 
@@ -43,13 +49,14 @@ def main() -> int:
     parser.add_argument("question_file", type=Path)
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--question-id", required=True)
+    parser.add_argument("--current-evaluation-id", help="验证指定 current evaluation 已冻结")
     args = parser.parse_args()
 
     question_path = args.question_file.resolve()
     state_path = args.state.resolve()
     if not question_path.is_file():
         parser.error(f"题目文件不存在：{question_path}")
-    if not baseline_is_frozen(state_path, args.question_id):
+    if not baseline_is_frozen(state_path, args.question_id, args.current_evaluation_id):
         parser.error("baseline 尚未冻结，拒绝输出任何解答内容")
 
     text = question_path.read_text(encoding="utf-8")
@@ -58,6 +65,7 @@ def main() -> int:
     payload = {
         "source_file": str(question_path),
         "question_id": args.question_id,
+        "evaluation_id": args.current_evaluation_id,
         "baseline_frozen": True,
         "solution_markdown": solution,
         "official_analysis_markdown": official,

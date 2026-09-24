@@ -1,543 +1,383 @@
 ---
 name: skill-math-past-paper-cognitive-evaluator
-description: 对第一阶段生成的考研数学真题逐题执行“题面隔离 → Canvas 候选检索与适用性筛选 → 仅基于精确筛选 Canvas 的认知模拟 → 冻结 baseline → 官方解析交叉验证”，并写回最终 Canvas 归属与预测状态。用于 kaoyan-cognitive-twin 第二阶段；不得在 baseline 冻结前读取题目解答或官方解析。
+description: 对第一阶段生成的考研数学真题逐题执行“Canvas 定位筛选 → 隔离盲测 → baseline 冻结 → 全量知识缺口审计 → 自动写回与复验”的认知评测；确定性的状态、输入包、Markdown/YAML 写入和报告统一由脚本处理。
 ---
 
 # 数学真题认知镜像评测
 
 ## 目标
 
-本 Skill 是 `kaoyan-cognitive-twin` 的第二阶段。
+每题只跑一条闭环：
 
-它不是普通解题器，也不是单纯的 Canvas 搜索器，而是两个相互隔离的“脑子”组成的逐题评测流程：
+> 程序读恢复点 → 第一脑筛 Canvas → 程序生成 Mind Tester 输入 → Luna high 盲测 → 冻结 baseline → 程序生成 Gap Auditor 输入 → Luna high 找全缺口 → 程序统一落盘/复验 → 下一题
 
-1. **第一脑：Canvas Locator**
-   - 用当前题的完整安全题面寻找候选 Canvas；
-   - 候选按匹配度排序；
-   - 必须逐个真实读取候选 Canvas；
-   - 再判断候选是否真的能服务于当前题；
-   - 最终只输出精确的 `selected_canvases`。
+**模型只做需要理解与判断的工作；能确定性完成的文件操作全部交给脚本。**
 
-2. **第二脑：Mind Tester**
-   - 只接收当前安全题面和第一脑最终筛选出的 `selected_canvases`；
-   - 以这些 Canvas 的真实内容作为用户知识边界；
-   - 在看不到解答的情况下模拟用户解题；
-   - 得出 `covered / uncertain / blocked`；
-   - 冻结 baseline 后，才允许打开官方解析做交叉验证。
+两个脑子的权限：
 
-核心原则：
-
-> **候选 Canvas 的检索排名只决定“先检查谁”，不能决定“最终使用谁”。**
-
-> **第二脑绝不能看到第一脑淘汰掉的 Canvas，更不能看到官方解析后再倒推“用户应该会”。**
+- **第一脑：Canvas Locator**
+  - baseline 冻结前必须使用一个**全新独立**的 Codex 子 Agent，`fork_turns=none`、`model=gpt-6-luna`、`reasoning_effort=high`；
+  - 题目来源只允许是 `extract_question_view.py` 生成的安全题面和其中列出的当前题题图；**不得读取当前题完整 Markdown、`## 解答`、`## 官方解析`、备注中的答案信息或官方路线**；
+  - 候选 Canvas 的召回、实读与筛选只依据安全题面中的对象、条件、目标、结构和可见题图；
+  - 子 Agent 不直接使用 DevSpace；Main Agent 只负责执行安全题面提取、Base 查询、Canvas Reader 实读并把结果回传给 Locator，不得在 baseline 冻结前读取答案区；
+  - 输出真正用于本题的 `selected_canvases`。
+- **第二脑：Mind Tester / Full Gap Auditor**
+  - 两个阶段分别使用**全新独立**的 Codex 子 Agent，`fork_turns=none`、`model=gpt-6-luna`、`reasoning_effort=high`；
+  - 子 Agent **不使用 DevSpace，不修改本地文件**；
+  - Mind Tester 只看程序生成的安全题面 + 最终 selected Canvas；
+  - Full Gap Auditor 仅在 baseline 冻结后再看官方路线，必须把整道题所有知识缺口找全。
 
 ---
 
 ## 执行前
 
-遵守工作区 `AGENTS.md`，并完整读取：
+遵守工作区 `AGENTS.md`。按实际任务读取：
 
 - `E:\Flix Windows\.windsurf\skills\obsidian-markdown\SKILL.md`
-- `E:\Flix Windows\.windsurf\skills\obsidian-user-editing-habits\SKILL.md`
-- 涉及 Canvas 时读取 `E:\Flix Windows\.windsurf\skills\canvas-reader\SKILL.md`
+- 修改 Obsidian 内容时读取 `E:\Flix Windows\.windsurf\skills\obsidian-user-editing-habits\SKILL.md`
+- 读取 Canvas 时读取 `E:\Flix Windows\.windsurf\skills\canvas-reader\SKILL.md`
 
-本 Skill 已融合以下现有流程的关键机制，但执行时**不要整段调用原 Skill**：
+Python：
 
-- `math-canvas-knowledge-indexer`
-  - Base 收敛；
-  - Canvas 候选排序；
-  - 候选必须真实穿透读取后再裁定。
-- `canvas-mind-gap-tester`
-  - Canvas = 用户当前知识边界；
-  - 仅在 Canvas 知识边界内模拟；
-  - 第一个非平凡知识缺口立即停止；
-  - baseline 冻结后再与官方解析交叉验证。
+`C:\Users\19834\AppData\Local\Programs\Python\Python312\python.exe`
+
+本 Skill 的脚本目录：
+
+`E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-cognitive-evaluator\scripts`
 
 ---
 
-# 输入
+# 0. 先让程序判断恢复点
 
-输入一个第一阶段已完成的年份目录，例如：
+不要手工翻 `manifest.json` 和 `cognitive-evaluation.json` 判断做到哪里。
 
-`E:\Flix Windows\资料库\A4专题研究\B12考研数学题目\2027年真题\年份题目\2024`
+```bash
+python evaluation_status.py "<年份目录或单题Markdown绝对路径>"
+```
 
-该目录应包含：
+重点看：
 
-- 第一阶段生成的单题 Markdown；
+- `current`
+- `next_question`
+- `next_action`
+
+同一题存在 `current_evaluations` 时，恢复点和年度报告使用最新已冻结的 current evaluation；首次 baseline 保留为历史记录，不覆盖。
+
+按 `next_action` 从未完成阶段继续；已经冻结或完成的阶段不要重跑。
+
+常见动作：
+
+- `locator_and_selection`
+- `build_mind_test_payload`
+- `freeze_baseline`
+- `build_gap_audit_payload`
+- `finalize_question`
+- `generate_year_report`
+
+---
+
+# 1. 第一脑：定位并筛选 Canvas
+
+baseline 冻结前，不读取当前题完整 Markdown。先运行安全题面程序：
+
+```bash
+python extract_question_view.py "<当前题.md>" > "<question-safe-view.json>"
+```
+
+将该 JSON 和其中已定位的当前题题图交给一个**全新 Luna high Canvas Locator**。Locator 只能根据安全题面生成检索信号；不得接触 `## 解答`、`## 官方解析` 或任何官方路线。
+
+再取得 Base Canvas 池：
+
+```bash
+python "E:\Flix Windows\.windsurf\skills\base-content-matcher\scripts\query_base.py" ^
+  --base "E:\Flix Windows\资料库\A4专题研究\B12考研数学\00_index\【考研】复习：今日复习.base" ^
+  --view "普通canvas" --engine python --include-path
+```
+
+只结合安全题面的题目对象、已知条件、要求目标、显式结构和当前题题图召回候选。**不得使用官方路线、答案中的关键变形、答案特有术语或事后已知的方法名称来检索。**
+
+Base TSV 元数据记录规则：
+
+- Base 导出中的行序只记录为 `base_position_1based`，它只是导出位置，不是相关度排名；
+- TSV 中的 `review_count` 单独记录为 `review_count`；
+- 不得把行序写成 `base_rank_1based` / `relevance_rank`；
+- 不得把 `review_count` 写成 `score`；只有检索引擎确实返回独立相关度分数时，才允许记录明确来源的 score。
+
+候选必须用：
+
+```bash
+python "E:\Flix Windows\.windsurf\skills\canvas-reader\scripts\read_canvas_original_text.py" ^
+  --workspace-root "E:\Flix Windows\资料库" ^
+  --canvas "<候选Canvas>" --full-canvas
+```
+
+真实读取后再裁定。
+
+判断标准只有一个：
+
+> **题目信号 → Canvas 规则/流程 → 本题实际需要的认知动作**
+
+成立才进入 `selected_canvases`。同章节、标题相似、背景相关但本题不用的进入 `rejected_canvases`。
+
+Locator 在候选真实读取后完成语义筛选。第一脑结果保存为一个临时 selection JSON，至少包含：
+
+```json
+{
+  "candidate_canvases": [],
+  "rejected_canvases": [],
+  "selected_canvases": []
+}
+```
+
+检索分数只决定先读谁，不决定最终选谁。
+
+---
+
+# 2. 程序生成 Mind Tester 输入
+
+不要手工拼安全题面和 Canvas 内容。
+
+```bash
+python build_agent_payload.py "<当前题.md>" ^
+  --mode mind-test ^
+  --selection-json "<selection.json>" ^
+  --output "<mind-test-payload.json>"
+```
+
+程序自动完成：
+
+- 从 `## 题目` 提取安全题面；
+- 只从安全题面取得题图引用；
+- 重新真实读取全部 selected Canvas；
+- 生成不含解答、官方解析和 rejected Canvas 的干净输入包。
+
+把生成的 payload **原样交给全新 Luna high 子 Agent**。
+
+Mind Tester 只负责预测：
+
+- `covered`
+- `uncertain`
+- `blocked`
+
+关键非机械步骤必须能回到 selected Canvas。
+
+若遇到第一个必要知识缺口，盲测在该处停止并记录 `first_blocked_step`；这里只停止“独立解题预测”，不是停止之后的全量缺口审计。
+
+---
+
+# 3. 冻结 baseline
+
+主 Agent 把第一脑结果和 Mind Tester 输出组成 baseline record，然后调用：
+
+```bash
+python freeze_baseline.py ^
+  --state "<年份目录>\cognitive-evaluation.json" ^
+  --record "<baseline-record.json>"
+```
+
+首次 baseline 冻结后不覆盖。
+
+若 baseline 冻结前 Main Agent、Locator 或其上游上下文已经接触 `## 解答` / `## 官方解析`：
+
+- 当前记录不得宣称 clean，至少标记为 `suspected`，并保留真实污染证据；
+- 已冻结记录不得删除或洗白；
+- 如需得到新的干净测量，必须在**新鲜上下文**中重新开始该题：全新 Luna high Locator 只看安全题面，全新 Luna high Mind Tester 只看程序生成的安全题面 + 最终 selected Canvas；
+- 新测量使用 `--current` 追加，不覆盖首次记录；完成 current Gap Audit、finalize 和验证后，才可解决对应 incident。
+
+若明确做 current 重测：
+
+```bash
+python freeze_baseline.py --current ...
+```
+
+保留首次 baseline。
+
+---
+
+# 4. 程序生成 Full Gap Auditor 输入
+
+baseline 冻结后，不要手工重新拼官方解析和 selected Canvas。
+
+```bash
+python build_agent_payload.py "<当前题.md>" ^
+  --mode gap-audit ^
+  --output "<gap-audit-payload.json>"
+```
+
+如果官方扫描图确实需要视觉检查，只把**当前题安全裁切图**追加进去：
+
+```bash
+--analysis-image "<当前题裁切图绝对路径>"
+```
+
+可重复使用 `--analysis-image`。
+
+程序自动：
+
+- 检查 baseline 已冻结；
+- 从状态读取 selected Canvas；
+- 重新真实读取 selected Canvas；
+- 加入安全题面；
+- 加入当前题文本解答与官方解析；
+- 不自动把整页官方扫描图交给子 Agent。
+
+current evaluation 使用：
+
+```bash
+--current-evaluation-id "<evaluation_id>"
+```
+
+---
+
+# 5. Luna high Full Gap Auditor：必须找全缺口
+
+把 gap-audit payload 原样交给另一个全新 Luna high 子 Agent。
+
+它不是重新预测 baseline，而是沿官方路线从第一步检查到最后一步：
+
+> 每一个关键非机械步骤，selected Canvas 是否已经提供足够的知识、触发条件、适用边界、方法选择和连接关系？
+
+**发现第一个缺口后必须继续，直到整条官方路线检查结束。**
+
+输出必须是纯 JSON：
+
+```json
+{
+  "gap_count": 0,
+  "knowledge_gaps": []
+}
+```
+
+每个 gap 至少包含：
+
+- `gap_id`
+- `route_step`
+- `gap_type`
+- `missing_knowledge`
+- `why_current_canvas_is_insufficient`
+- `recommended_canvas`
+- `recommended_addition`
+
+其中 `route_step / missing_knowledge / why_current_canvas_is_insufficient / recommended_addition` 里的数学内容必须直接使用 Obsidian LaTeX 公式格式：
+
+- 数学变量、函数、等式、不等式、导数、绝对值、指数、对数等都写成 `$...$`；
+- 例如写 `$f(x)f'(x)>0$`、`$F(x)=f^2(x)$`、`$|f(1)|>|f(-1)|$`；
+- 不要把 `f(x)f'(x)>0`、`F(x)=f²(x)`、`|f(1)|>|f(-1)|` 作为普通文本输出。
+- `finalize_question.py` 会拒绝明显仍含裸公式的 gap JSON，避免普通文本公式进入 Obsidian。
+
+若无法确定应该补到哪张 Canvas：
+
+```json
+"recommended_canvas": "unresolved"
+```
+
+不要猜。
+
+即使 baseline 是 `covered`，也必须完整审计；确认无缺口时输出 `gap_count: 0`。
+
+---
+
+# 6. 程序统一 finalize
+
+**不要手工找《数学2027年知识点补充》、不要手工改 YAML、不要手工插嵌入，也不要手工做 Phase 8。**
+
+直接：
+
+```bash
+python finalize_question.py "<当前题.md>" ^
+  --gap-json "<Full Gap Auditor 输出.json>"
+```
+
+程序会从题目绝对路径自动推导：
+
+- 年份目录；
 - `manifest.json`；
-- `assets\`。
+- `cognitive-evaluation.json`；
+- `question_id`；
+- 总真题根目录；
+- `数学2027年知识点补充.md`。
 
-第二阶段状态文件固定为：
+并自动完成：
 
-`<年份目录>\cognitive-evaluation.json`
+1. 把 Full Gap Auditor 的完整 `knowledge_gaps[]` 正文写入当前题自己的：
+   ```md
+   ## 知识缺口
+   ```
+   若题目已经存在 `## 知识点补充`，则复用该标题，不额外创建重复标题；
+2. 总文件 `数学2027年知识点补充.md` **不保存缺口正文，也不使用 `![[...]]` 嵌入**；它是“知识缺口待处理清单”，按年份分组，每题只保留一条 Obsidian checklist 双链：
+   ```md
+   # 数学2027年知识点补充
 
-按第一阶段 manifest 的官方题号顺序逐题处理。
+   ## 2017
+   - [ ] [[【数学真题】2017选择题：第2题#知识缺口]]
+   - [ ] [[【数学真题】2017选择题：第3题#知识缺口]]
+   - [ ] [[【数学真题】2017选择题：第4题#知识缺口]]
+   ```
+   规则：
+   - 双链只写笔记名，不带目录，不带 `.md`；
+   - 默认新条目使用 `- [ ] [[题目名#知识缺口]]`；
+   - 如果题目复用的是 `## 知识点补充`，则链接对应写成 `[[题目名#知识点补充]]`；
+   - 用户手动勾选为 `- [x]` 后，后续重复 finalize 必须保留已完成状态，不得重置为 `- [ ]`；
+   - 已存在条目重复 finalize 时保留原有清单位置；只有首次出现的新题才追加到对应年份清单末尾；
+3. 兼容旧格式：若总文件里仍存在旧的 `## <question_id>` + 缺口正文、`![[题目#知识缺口]]` 嵌入或普通裸双链，当前题再次 finalize 时自动移除旧表示，并转换成标准 checklist 双链；
+4. 同步 selected Canvas 到 frontmatter `题目来源`；
+5. 移除误写入的 rejected Canvas；
+6. 根据 prediction 自动维护唯一预测标签：
+   - `covered` → `预测熟练`
+   - `uncertain` → `预测不确定`
+   - `blocked` → `预测不熟练`
+7. 更新状态中的 `gap_count / knowledge_gaps / gap_audit_complete / writeback_complete`；
+8. 自动执行 Phase 8：
+   - `## 题目 / ## 解答 / ## 官方解析` 内容不变；
+   - 当前题自己的知识缺口正文数量与 Auditor 输出一致；
+   - 总知识点补充文件只包含当前题对应的 checklist 双链，不重复保存正文，也不使用 `![[...]]` 嵌入；
+   - selected Canvas 已写入；
+   - rejected Canvas 未写入；
+   - 预测标签唯一且正确；
+   - baseline 仍 frozen，prediction 未被改写。
+9. 全部通过后标记 `phase8_verified=true`。
 
----
+若 finalize 验证失败，脚本回滚本次涉及的题目、总知识点补充文件和状态文件。
 
-# 强制闭环
-
-> **当前题的 Canvas 筛选、blind simulation、baseline 冻结、解析交叉验证、写回与验证全部完成后，才能进入下一题。**
-
-禁止：
-
-- 先扫完整张卷再批量匹配 Canvas；
-- 先把所有题的候选 Canvas 全找出来；
-- 一次把候选 Canvas 全喂给第二脑；
-- baseline 未冻结就读取 `## 解答` 或 `## 官方解析`；
-- 当前题失败后跳到下一题。
-
----
-
-# Phase 0：生成安全题面
-
-对当前题只调用：
-
-`scripts/extract_question_view.py`
-
-示例：
-
-```bash
-"C:\Users\19834\AppData\Local\Programs\Python\Python312\python.exe" "E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-cognitive-evaluator\scripts\extract_question_view.py" "<当前题.md>"
-```
-
-程序只允许输出：
-
-- 当前 Markdown 文件名 / 标题；
-- `## 题目` 的完整内容；
-- `### 题干`；
-- 选择项 / 小问；
-- 题目区图片嵌入列表。
-
-程序不得输出：
-
-- `## 解答`
-- `## 官方解析`
-- `## 备注`
-
-如果安全视图包含 `![[...]]` 题图，必须按照 `obsidian-markdown` 的图片定位规则使用 `locate_obsidian_image.py` 精确定位，并用 DevSpace 实际读取图片。不得只根据图片文件名猜内容。
-
-**第一脑和第二脑都只能接收这个安全题面，不得直接读取完整题目 Markdown。**
-
----
-
-# Phase 1：第一脑 —— Canvas 候选检索
-
-## 1.1 检索输入必须使用完整题面
-
-Canvas 搜索不能只输入 AI 预判的单个“知识点名称”。
-
-必须把以下信息联合成一个检索 dossier：
-
-- 当前题文件标题，例如 `【数学真题】2024选择题：第1题`；
-- `## 题目` 全文；
-- `### 题干` 全文；
-- 选择项 / 全部小问；
-- 题图实际视觉信息；
-- 题目中的公式、数学对象、目标、约束与结构信号。
-
-AI 可以从 dossier 中抽取内部搜索词，但不得把一个早期知识点猜测当成 Ground Truth。
-
-## 1.2 从 Base 获取 Canvas 池
-
-使用现有确定性程序：
+current evaluation 使用：
 
 ```bash
-"C:\Users\19834\AppData\Local\Programs\Python\Python312\python.exe" -X utf8 "E:\Flix Windows\.windsurf\skills\base-content-matcher\scripts\query_base.py" --base "E:\Flix Windows\资料库\A4专题研究\B12考研数学\00_index\【考研】复习：今日复习.base" --view "普通canvas" --engine python --include-path
+--current-evaluation-id "<evaluation_id>"
 ```
-
-从 Base 返回的 Canvas 池中，结合当前完整题面进行语义匹配并形成候选排序。
-
-候选排序可以使用：
-
-- 题面对象匹配；
-- 目标匹配；
-- 结构特征匹配；
-- 公式/表达式匹配；
-- Canvas 名称语义；
-- Base 中已有属性。
-
-输出内部候选列表：
-
-`candidate_canvases[]`
-
-每项至少包含：
-
-- Canvas 路径；
-- 检索分数 / 排序；
-- 命中的题面信号；
-- 为什么值得进一步读取。
-
-**检索分数只用于决定读取顺序。高分不等于最终选中。**
 
 ---
 
-# Phase 2：第一脑 —— 候选 Canvas 适用性筛选
+# 7. 下一题与年度报告
 
-## 2.1 逐个真实读取候选
-
-对候选 Canvas 按排序逐个执行：
+每题 finalize 后再次运行：
 
 ```bash
-"C:\Users\19834\AppData\Local\Programs\Python\Python312\python.exe" "E:\Flix Windows\.windsurf\skills\canvas-reader\scripts\read_canvas_original_text.py" --canvas "<候选Canvas绝对路径>" --workspace-root "E:\Flix Windows\资料库"
+python evaluation_status.py "<年份目录>"
 ```
 
-必须以脚本真实提取的 Canvas 节点、引用原文和图片内容作为判断依据。
+程序会直接给出下一题和 `next_action`，不要人工重新判断。
 
-严禁：
-
-- 只看 Canvas 文件名；
-- 只看 Base 中的标题；
-- 因为候选得分最高就直接接受；
-- 凭模型记忆猜 Canvas 内容。
-
-## 2.2 对每个候选做“能否实际服务本题”的裁定
-
-读取完候选后，必须回答：
-
-1. 当前题面到底触发了 Canvas 中哪条规则 / 判断 / 流程？
-2. 该 Canvas 能为当前题提供哪一个实际认知动作？
-3. 这个动作是主流程、辅助规则，还是仅仅主题相似？
-4. 如果拿掉该 Canvas，本题的认知路径是否少了一个真实需要的步骤？
-
-只有能回答出具体“题面信号 → Canvas 内容 → 本题实际动作”的候选才能进入 `selected_canvases`。
-
-仅主题相似、名称相似、同章节但本题用不到的 Canvas 必须进入 `rejected_canvases`。
-
-每个淘汰项必须保留简短原因，例如：
-
-- 名称相似但 Canvas 实际讲另一分支；
-- Canvas 内容属于同章节但当前题没有对应触发；
-- 内容与本题重复但不是解题所需；
-- 候选只提供背景概念，当前认知路径不需要调用。
-
-## 2.3 不足时继续扩展候选
-
-如果当前已读候选没有形成可信的 `selected_canvases`，或者明显缺少当前题某个结构分支：
-
-- 回到完整安全题面；
-- 更换 / 降维检索词；
-- 扩大候选范围；
-- 再逐个读取与筛选。
-
-不得为了凑 Canvas 而接受弱相关候选。
-
-第一脑最终输出：
-
-- `selected_canvases[]`
-- `rejected_canvases[]`
-- 每个 selected Canvas 的使用理由；
-- 可选角色：
-  - `primary`：决定主路线；
-  - `supporting`：提供局部规则 / 判断 / 操作。
-
----
-
-# Phase 3：污染检查
-
-在把 selected Canvas 交给第二脑前检查：
-
-- Canvas 是否直接收录当前真题原题；
-- 是否包含当前真题的完整官方解答；
-- 是否存在高度特制、只能靠记住该题才能得到的答案路径。
-
-状态：
-
-- `clean`
-- `suspected`
-- `contaminated`
-
-若 contaminated：
-
-- 仍可继续做当前版本模拟和记录；
-- 但 `clean_baseline_possible=false`；
-- 不得把“记住当前真题答案”计入干净 baseline 覆盖率。
-
-污染判断不改变第一脑的适用性筛选：一个 Canvas 可以“适用但污染”。
-
----
-
-# Phase 4：第二脑 —— Canvas 边界内盲测
-
-## 4.1 第二脑允许看到的输入
-
-第二脑只允许接收：
-
-1. Phase 0 的安全题面；
-2. 第一脑最终 `selected_canvases` 的路径；
-3. 通过 `read_canvas_original_text.py` 再次真实读取出的 selected Canvas 内容。
-
-第二脑**不得接收**：
-
-- `rejected_canvases`；
-- 第一脑曾经看过但淘汰的 Canvas 内容；
-- `## 解答`；
-- `## 官方解析`；
-- 官方答案；
-- 旧题库中当前真题的历史解答。
-
-## 4.2 用户知识边界
-
-把 selected Canvas 的真实提取内容合并为：
-
-`user_knowledge_boundary`
-
-非平凡的数学决策必须能够回溯到该边界。
-
-允许 AI 执行已经被 Canvas 正确触发后的普通代数、算术和机械计算；但如果下一步需要新的：
-
-- 定理；
-- 结构识别；
-- 触发规则；
-- 选型判断；
-- 方法切换；
-- 边界条件；
-- 跨知识连接；
-
-而 selected Canvas 没有提供，则不得依靠模型自身知识补过去。
-
-## 4.3 模拟原则
-
-模拟时始终按真实做题顺序推进：
-
-> 当前目标 → 当前题面触发 → 调用 Canvas 规则 → 得到下一步 → 再判断下一动作。
-
-每个关键非平凡步骤都必须能回答：
-
-> **“为什么此刻会想到这一步？”**
-
-并能指出来自哪一个 selected Canvas 的哪类内容。
-
-禁止事后根据答案逆向拼路线。
-
-## 4.4 三种预测
-
-### covered
-
-只有当：
-
-- 题面能够触发正确知识；
-- 关键方法选择有 Canvas 支撑；
-- 必要步骤能连续推进；
-- 多 Canvas 需要组合时，组合过程也可以自然发生；
-- 剩余仅是机械执行；
-
-才可判定 `covered`。
-
-### uncertain
-
-典型情况：
-
-- selected Canvas 的知识基本存在，但题面触发写得不够明确；
-- 两条路线都可能，无法确认用户会自然选择哪条；
-- 多 Canvas 都正确，但它们之间的组合依赖较多 AI 自由推理；
-- 某一步不是明确缺失，却无法确认属于用户真实已有的可执行知识。
-
-### blocked
-
-一旦出现第一个必须使用、但 selected Canvas 中不存在的非平凡规则或连接，立即停止。
-
-必须记录：
-
-- 当前正在求什么；
-- 已经推进到哪里；
-- 首次卡点；
-- 缺少的规则 / 触发 / 连接；
-- 为什么现有 selected Canvas 无法合法继续。
-
-禁止在 blocked 后继续硬解。
-
----
-
-# Phase 5：冻结 baseline
-
-blind simulation 结束后，先生成当前题的 baseline record。
-
-至少包含：
-
-- `question_id`
-- `question_file`
-- `candidate_canvases`
-- `rejected_canvases`
-- `selected_canvases`
-- `contamination_status`
-- `clean_baseline_possible`
-- `prediction`: `covered / uncertain / blocked`
-- `confidence`
-- `reasoning_path_summary`
-- `first_blocked_step`
-- `missing_rule_candidate`
-
-使用：
-
-`scripts/freeze_baseline.py`
-
-把记录写入 `cognitive-evaluation.json`。
-
-只有脚本成功写入：
-
-`baseline_frozen: true`
-
-后，才允许进入下一阶段。
-
-baseline 一经冻结不得被官方解析结果覆盖或改写。后续重测必须新增 current evaluation，而不是修改首次 baseline。
-
----
-
-# Phase 6：冻结后才开放官方解析
-
-只有当前题 baseline 已冻结，才允许调用：
-
-`scripts/extract_solution_view.py`
-
-示例：
+整年完成后：
 
 ```bash
-"C:\Users\19834\AppData\Local\Programs\Python\Python312\python.exe" "E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-cognitive-evaluator\scripts\extract_solution_view.py" "<当前题.md>" --state "<年份目录>\cognitive-evaluation.json" --question-id "<question_id>"
+python evaluation_status.py "<年份目录>" --report
 ```
 
-该程序必须检查对应题：
+自动生成/刷新：
 
-`baseline_frozen == true`
+`<年份目录>\<年份>年认知预测报告.md`
 
-否则拒绝输出任何解答内容。
+报告从状态文件直接汇总：
 
-开放后读取：
-
-- `## 解答`
-- `## 官方解析`
-- 官方解析中的图片嵌入。
-
-若包含解析图片，按 Obsidian 图片规则定位并实际视觉读取。
-
----
-
-# Phase 7：官方解析交叉验证
-
-这一阶段借用 Canvas Mind Gap Tester 的“标准解析交叉比对”思想，但只做验证，不重新生成 baseline。
-
-逐步检查：
-
-- blind simulation 的路线与官方路线是否都合法；
-- 官方解析中的关键非平凡步骤是否存在于 selected Canvas；
-- blocked 的首次卡点是否确实是知识边界缺口；
-- uncertain 是触发不明确、组合不稳定，还是第一脑漏选 Canvas；
-- covered 是否存在 AI 偷用了 Canvas 外知识的情况。
-
-交叉验证可以新增：
-
-- `verification_notes`
-- `official_route_key_steps`
-- `gap_type_candidate`
-- `locator_recheck_needed`
-
-**不得改变已经冻结的 baseline prediction。**
-
-如果交叉验证发现第一脑漏掉了真正需要的 Canvas：
-
-- 记录为 locator / selection 问题；
-- 不回头篡改首次 baseline；
-- 后续以新的 current evaluation 重测。
-
----
-
-# Phase 8：写回当前题
-
-## 8.1 Canvas 归属
-
-沿用现有数学题库习惯，把**最终 selected Canvas** 的普通 Obsidian 双链追加到 frontmatter 的 `题目来源`。
-
-例如：
-
-```yaml
-题目来源:
-  - "[[2024年数学真题.pdf#page=1|...]]"
-  - "[[2024年数学真题解析.pdf#page=2|...]]"
-  - "[[【考研数学】联系：一元积分计算：换元法.canvas]]"
-```
-
-只写 `selected_canvases`。
-
-不得写入：
-
-- rejected Canvas；
-- 仅仅搜索到但没用上的 Canvas；
-- 候选排名列表。
-
-不得重复已有同一 Canvas 链接。
-
-## 8.2 预测标签
-
-保留第一阶段已有：
-
-- `<年份>真题`
-- `选择 / 填空 / 解答`
-
-并新增且只新增一个预测标签：
-
-- `预测熟练` ← covered
-- `预测不确定` ← uncertain
-- `预测不熟练` ← blocked
-
-同一题不得同时存在两个预测标签。重测 current 时不要静默覆盖 baseline 状态文件；题目文件中的预测标签可以表示当前最新预测。
-
-污染状态不写进 tags，保存在 `cognitive-evaluation.json`。
-
-## 8.3 题目正文保持干净
-
-不要把以下机器记录塞进题目正文：
-
-- candidate scores；
-- rejected Canvas；
-- reasoning trace；
+- covered / uncertain / blocked；
+- clean / suspected / contaminated；
+- selected Canvas；
 - first blocked step；
-- contamination record；
-- cross-verification log。
-
-这些只保存在年度状态与报告。
-
----
-
-# Phase 9：当前题验证
-
-写回后立即重新读取当前题并检查：
-
-- `题目来源` 只新增最终 selected Canvas；
-- 没有误写 rejected Canvas；
-- tags 保留年份 + 题型，并且只有一个预测状态；
-- `## 题目 / ## 解答 / ## 官方解析` 内容未被第二阶段改写；
-- `cognitive-evaluation.json` 中 baseline 已冻结；
-- baseline 记录与题目文件 Canvas / 预测状态一致；
-- 官方解析交叉验证没有覆盖 baseline。
-
-全部通过后，才进入下一官方题号。
-
----
-
-# 年度完成输出
-
-整张卷全部完成后生成：
-
-`<年份>年认知预测报告.md`
-
-后台报告至少包括：
-
-- 题目总数；
-- covered / uncertain / blocked 数量；
-- clean / suspected / contaminated 数量；
-- 每题 selected Canvas；
-- 每题 rejected Canvas 摘要；
-- 每题首次卡点；
-- 多 Canvas 组合风险；
-- 需要 locator 重查的题；
-- clean baseline 覆盖统计。
-
-这份报告属于系统后台，不等于卷前直接向用户展示的 Canvas 行动清单。卷前激活清单由后续使用流程根据该报告再生成。
+- 完整 `knowledge_gaps[]`；
+- 每题闭环完成状态。
 
 ---
 
 # 成功标准
 
-第二阶段成功不是“给每题找到几个看起来相关的 Canvas”，而是：
-
-> **先把候选找全，再逐个真实读取并筛掉伪相关 Canvas；然后让另一个认知模拟脑只拿最终筛选结果，在完全看不到答案的情况下判断用户现有知识系统能否自然解出当前题。**
+> **程序负责准备输入、状态、文件写回和验证；第一脑负责把 Canvas 找准；Mind Tester 负责判断能不能独立做出；Full Gap Auditor 负责把整道题所有知识缺口完整找全。**
