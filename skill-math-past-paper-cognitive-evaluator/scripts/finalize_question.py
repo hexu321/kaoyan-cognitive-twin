@@ -24,10 +24,12 @@ from _workflow_common import (
     read_json,
     read_text_with_newline,
     section_hashes,
+    sha256_file,
     split_frontmatter,
     sync_frontmatter,
     upsert_central_question_embed,
     upsert_question_gap_content,
+    validate_agent_metadata,
     validate_gap_payload,
     write_json_atomic,
     write_text_atomic,
@@ -153,20 +155,67 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="自动完成单题知识缺口落盘、题目写回和 Phase 8 验证")
     parser.add_argument("question_file", type=Path)
     parser.add_argument("--gap-json", required=True, type=Path, help="Full Gap Auditor 输出 JSON")
+    parser.add_argument("--gap-payload", type=Path, help="实际交给 Full Gap Auditor 的输入包")
+    parser.add_argument("--auditor-meta", type=Path, help="原生 Luna High Full Gap Auditor 运行元数据")
+    parser.add_argument(
+        "--legacy-no-agent-proof",
+        action="store_true",
+        help="仅用于历史修复；V2 正常流程禁止使用",
+    )
     parser.add_argument("--current-evaluation-id")
     args = parser.parse_args()
+
+    if bool(args.gap_payload) != bool(args.auditor_meta):
+        parser.error("--gap-payload 与 --auditor-meta 必须同时提供")
+    if not args.legacy_no_agent_proof and not (args.gap_payload and args.auditor_meta):
+        parser.error("V2 finalize 必须提供 --gap-payload 与 --auditor-meta")
 
     ctx = derive_question_context(args.question_file)
     if not ctx.state_path.is_file():
         parser.error(f"状态文件不存在：{ctx.state_path}")
 
-    gap_data = load_jsonish(args.gap_json.resolve())
+    gap_json_path = args.gap_json.resolve()
+    gap_data = load_jsonish(gap_json_path)
     gaps = validate_gap_payload(gap_data)
 
     state = read_json(ctx.state_path)
     record = get_question_record(state, ctx.question_id, args.current_evaluation_id)
     if record.get("baseline_frozen") is not True:
         parser.error("baseline 尚未冻结，拒绝 finalize")
+
+    if args.gap_payload and args.auditor_meta:
+        gap_payload_path = args.gap_payload.resolve()
+        auditor_meta_path = args.auditor_meta.resolve()
+        gap_payload = load_jsonish(gap_payload_path)
+        if gap_payload.get("mode") != "gap-audit":
+            parser.error("gap payload mode 必须为 gap-audit")
+        if str(gap_payload.get("question_id") or "") != ctx.question_id:
+            parser.error("gap payload question_id 与当前题不一致")
+        if gap_payload.get("baseline_frozen") is not True:
+            parser.error("gap payload 未证明 baseline_frozen=true")
+        auditor_meta = load_jsonish(auditor_meta_path)
+        validate_agent_metadata(
+            auditor_meta,
+            role="full_gap_auditor",
+            input_sha256=sha256_file(gap_payload_path),
+            output_sha256=sha256_file(gap_json_path),
+        )
+        provenance = record.setdefault("provenance", {})
+        provenance.update(
+            {
+                "gap_audit_payload_file": str(gap_payload_path),
+                "gap_audit_payload_sha256": sha256_file(gap_payload_path),
+                "gap_audit_output_file": str(gap_json_path),
+                "gap_audit_output_sha256": sha256_file(gap_json_path),
+                "gap_auditor_agent_meta_file": str(auditor_meta_path),
+                "gap_auditor_agent_meta_sha256": sha256_file(auditor_meta_path),
+                "gap_auditor_agent_id": auditor_meta["agent_id"],
+                "gap_auditor_model": auditor_meta["model"],
+                "gap_auditor_reasoning_effort": auditor_meta["reasoning_effort"],
+                "gap_auditor_native_subagent": True,
+                "gap_auditor_devspace_agent": False,
+            }
+        )
 
     original_prediction = str(record.get("prediction", ""))
     if original_prediction not in PREDICTION_TAGS:
@@ -239,6 +288,29 @@ def main() -> int:
         check_record["writeback_complete"] = True
         check_record["phase8_verified"] = True
         check_record["finalized_at"] = now_iso()
+
+        if (
+            check_record.get("evaluation_kind") == "current"
+            and check_record.get("contamination_status") == "clean"
+        ):
+            incidents = check_state.get("process_incidents", [])
+            if isinstance(incidents, list):
+                for incident in incidents:
+                    if not isinstance(incident, dict):
+                        continue
+                    if incident.get("question_id") != ctx.question_id:
+                        continue
+                    if incident.get("resolved_at"):
+                        continue
+                    if incident.get("resolution_condition") != "clean_current_finalize":
+                        continue
+                    incident["resolved_at"] = now_iso()
+                    incident["status"] = "resolved"
+                    incident["resolution"] = (
+                        "由 clean current evaluation 完成 Gap Audit、finalize 与 Phase 8 后自动解决"
+                    )
+                    incident["resolved_by_evaluation_id"] = check_record.get("evaluation_id")
+
         write_json_atomic(ctx.state_path, check_state)
 
     except Exception:

@@ -1,141 +1,302 @@
 ---
 name: skill-math-past-paper-cognitive-evaluator
-description: 对第一阶段生成的考研数学真题逐题执行“Canvas 定位筛选 → 隔离盲测 → baseline 冻结 → 全量知识缺口审计 → 自动写回与复验”的认知评测；确定性的状态、输入包、Markdown/YAML 写入和报告统一由脚本处理。
+description: 对考研数学真题执行严格状态机式认知评测：安全题面 → 同一 Luna High Locator 两轮筛 Canvas → 证据约束盲测 → 自动冻结 baseline → 冻结后全量缺口审计 → 程序写回与复验。
 ---
 
-# 数学真题认知镜像评测
+# 数学真题认知镜像评测 V2
 
-## 目标
+## 核心原则
 
-每题只跑一条闭环：
+每题只允许一条闭环：
 
-> 程序读恢复点 → 第一脑筛 Canvas → 程序生成 Mind Tester 输入 → Luna high 盲测 → 冻结 baseline → 程序生成 Gap Auditor 输入 → Luna high 找全缺口 → 程序统一落盘/复验 → 下一题
+> 安全题面 → Locator Turn A → 精确 Base 候选召回 → 同一 Locator Turn B → selection checkpoint → Mind Tester 盲测 → 程序冻结 baseline → 解锁官方路线 → Full Gap Auditor → finalize + Phase 8 → status
 
-**模型只做需要理解与判断的工作；能确定性完成的文件操作全部交给脚本。**
+**AI 只负责数学理解与判断；状态、输入包、哈希、污染判定、Markdown/YAML 写入和验证全部交给程序。**
 
-两个脑子的权限：
+详细 JSON schema、provenance、incident 与 writeback 契约必须同时遵守：
 
-- **第一脑：Canvas Locator**
-  - baseline 冻结前必须使用一个**全新独立**的 Codex 子 Agent，`fork_turns=none`、`model=gpt-6-luna`、`reasoning_effort=high`；
-  - 题目来源只允许是 `extract_question_view.py` 生成的安全题面和其中列出的当前题题图；**不得读取当前题完整 Markdown、`## 解答`、`## 官方解析`、备注中的答案信息或官方路线**；
-  - 候选 Canvas 的召回、实读与筛选只依据安全题面中的对象、条件、目标、结构和可见题图；
-  - 子 Agent 不直接使用 DevSpace；Main Agent 只负责执行安全题面提取、Base 查询、Canvas Reader 实读并把结果回传给 Locator，不得在 baseline 冻结前读取答案区；
-  - 输出真正用于本题的 `selected_canvases`。
-- **第二脑：Mind Tester / Full Gap Auditor**
-  - 两个阶段分别使用**全新独立**的 Codex 子 Agent，`fork_turns=none`、`model=gpt-6-luna`、`reasoning_effort=high`；
-  - 子 Agent **不使用 DevSpace，不修改本地文件**；
-  - Mind Tester 只看程序生成的安全题面 + 最终 selected Canvas；
-  - Full Gap Auditor 仅在 baseline 冻结后再看官方路线，必须把整道题所有知识缺口找全。
+`E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-cognitive-evaluator\references\v2-contracts.md`
 
 ---
 
-## 执行前
+# 1. 子 Agent 硬约束
 
-遵守工作区 `AGENTS.md`。按实际任务读取：
+执行本 Skill 的主模型必须使用**自身提供的原生子 Agent 能力**。
 
-- `E:\Flix Windows\.windsurf\skills\obsidian-markdown\SKILL.md`
-- 修改 Obsidian 内容时读取 `E:\Flix Windows\.windsurf\skills\obsidian-user-editing-habits\SKILL.md`
-- 读取 Canvas 时读取 `E:\Flix Windows\.windsurf\skills\canvas-reader\SKILL.md`
+所有认知 Agent 只允许：
 
-Python：
+- model：`gpt-6-luna`
+- reasoning effort：`high`
 
-`C:\Users\19834\AppData\Local\Programs\Python\Python312\python.exe`
+禁止：
 
-本 Skill 的脚本目录：
+- DevSpace `agents run`；
+- DevSpace subagent Skill；
+- DevSpace CLI Agent；
+- Main Agent 自己替代答题；
+- Sol / Pro / 其他 Luna effort；
+- 自动模型路由或任何替代模型。
 
-`E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-cognitive-evaluator\scripts`
+DevSpace 只允许 Main Agent 用于：
+
+- 本地文件和状态读取；
+- Python 脚本执行；
+- Base / Canvas / Markdown 的确定性实读；
+- 程序化写回与验证。
+
+子 Agent 本身：
+
+- 不使用 DevSpace；
+- 不自行打开本地文件；
+- 不修改本地文件；
+- 只接收 Main Agent 明确提供的输入包。
+
+当前宿主若没有可用的**原生 Luna High 子 Agent**，必须停在对应认知阶段；不得降级。
+
+三个独立角色：
+
+1. **Canvas Locator**：一个全新 Luna High；Turn A 与 Turn B 必须 continue **同一 agent_id**。
+2. **Mind Tester**：另一个全新 Luna High。
+3. **Full Gap Auditor**：baseline 冻结后再创建的第三个全新 Luna High。
 
 ---
 
-# 0. 先让程序判断恢复点
+# 2. 状态机：先看 next_action，只做允许动作
 
-不要手工翻 `manifest.json` 和 `cognitive-evaluation.json` 判断做到哪里。
+每次开始、恢复、单题完成后都先运行：
 
 ```bash
 python evaluation_status.py "<年份目录或单题Markdown绝对路径>"
 ```
 
-重点看：
+严格按 `next_action`：
 
-- `current`
-- `next_question`
-- `next_action`
+| next_action | 唯一允许的主流程动作 |
+|---|---|
+| `locator_and_selection` | 安全题面 → Locator Turn A → Python Canvas Base adapter 确定性召回 → 同一 Locator Turn B → `save_selection.py` |
+| `build_mind_test_payload` | `build_agent_payload.py --mode mind-test` → 全新 Mind Tester → `freeze_baseline_from_outputs.py` |
+| `freeze_baseline` | 仅兼容旧状态；正常 V2 不手工进入此动作 |
+| `build_gap_audit_payload` | `build_agent_payload.py --mode gap-audit` → 全新 Full Gap Auditor → `finalize_question.py` |
+| `finalize_question` | 仅兼容已保存 Gap 状态；正常 V2 的 Gap Auditor 输出后立即 finalize |
+| `next_question` | 再跑 status，进入下一题 |
+| `generate_year_report` | 运行 `evaluation_status.py "<年份目录>" --report` |
+| `stop_process_issue` | 禁止正常向后推进；先按 incident 契约处理 |
 
-同一题存在 `current_evaluations` 时，恢复点和年度报告使用最新已冻结的 current evaluation；首次 baseline 保留为历史记录，不覆盖。
+不要手工翻 `manifest.json` / `cognitive-evaluation.json` 猜恢复点。
 
-按 `next_action` 从未完成阶段继续；已经冻结或完成的阶段不要重跑。
-
-常见动作：
-
-- `locator_and_selection`
-- `build_mind_test_payload`
-- `freeze_baseline`
-- `build_gap_audit_payload`
-- `finalize_question`
-- `generate_year_report`
+存在 `pending_evaluation` 时，status 优先把它作为当前执行状态；年度报告仍只使用已冻结 evaluation。
 
 ---
 
-# 1. 第一脑：定位并筛选 Canvas
+# 3. 执行前必须读取的规则
 
-baseline 冻结前，不读取当前题完整 Markdown。先运行安全题面程序：
+遵守工作区 `AGENTS.md`。
 
-```bash
-python extract_question_view.py "<当前题.md>" > "<question-safe-view.json>"
-```
+按实际操作读取：
 
-将该 JSON 和其中已定位的当前题题图交给一个**全新 Luna high Canvas Locator**。Locator 只能根据安全题面生成检索信号；不得接触 `## 解答`、`## 官方解析` 或任何官方路线。
+- `E:\Flix Windows\.windsurf\skills\obsidian-markdown\SKILL.md`
+- 修改 Obsidian 内容时：
+  `E:\Flix Windows\.windsurf\skills\obsidian-user-editing-habits\SKILL.md`
+- 读取 Canvas 时：
+  `E:\Flix Windows\.windsurf\skills\canvas-reader\SKILL.md`
+- Canvas 候选检索：
+  `E:\Flix Windows\.windsurf\skills\math-canvas-knowledge-indexer\SKILL.md`
 
-再取得 Base Canvas 池：
+固定 Python：
 
-```bash
-python "E:\Flix Windows\.windsurf\skills\base-content-matcher\scripts\query_base.py" ^
-  --base "E:\Flix Windows\资料库\A4专题研究\B12考研数学\00_index\【考研】复习：今日复习.base" ^
-  --view "普通canvas" --engine python --include-path
-```
+`C:\Users\19834\AppData\Local\Programs\Python\Python312\python.exe`
 
-只结合安全题面的题目对象、已知条件、要求目标、显式结构和当前题题图召回候选。**不得使用官方路线、答案中的关键变形、答案特有术语或事后已知的方法名称来检索。**
+本 Skill scripts：
 
-Base TSV 元数据记录规则：
-
-- Base 导出中的行序只记录为 `base_position_1based`，它只是导出位置，不是相关度排名；
-- TSV 中的 `review_count` 单独记录为 `review_count`；
-- 不得把行序写成 `base_rank_1based` / `relevance_rank`；
-- 不得把 `review_count` 写成 `score`；只有检索引擎确实返回独立相关度分数时，才允许记录明确来源的 score。
-
-候选必须用：
-
-```bash
-python "E:\Flix Windows\.windsurf\skills\canvas-reader\scripts\read_canvas_original_text.py" ^
-  --workspace-root "E:\Flix Windows\资料库" ^
-  --canvas "<候选Canvas>" --full-canvas
-```
-
-真实读取后再裁定。
-
-判断标准只有一个：
-
-> **题目信号 → Canvas 规则/流程 → 本题实际需要的认知动作**
-
-成立才进入 `selected_canvases`。同章节、标题相似、背景相关但本题不用的进入 `rejected_canvases`。
-
-Locator 在候选真实读取后完成语义筛选。第一脑结果保存为一个临时 selection JSON，至少包含：
-
-```json
-{
-  "candidate_canvases": [],
-  "rejected_canvases": [],
-  "selected_canvases": []
-}
-```
-
-检索分数只决定先读谁，不决定最终选谁。
+`E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-cognitive-evaluator\scripts`
 
 ---
 
-# 2. 程序生成 Mind Tester 输入
+# 4. Step 1：生成安全题面
 
-不要手工拼安全题面和 Canvas 内容。
+baseline 冻结前，Main Agent 不读取当前题完整 Markdown。
+
+只运行：
+
+```bash
+python extract_question_view.py "<当前题.md>" > "<safe-view.json>"
+```
+
+安全题面只允许：
+
+- `## 题目`；
+- 当前题题面中的图片引用；
+- 题目对象、条件、目标、显式结构。
+
+禁止：
+
+- `## 解答`；
+- `## 官方解析`；
+- 答案备注；
+- 官方路线；
+- 事后已知的方法名称。
+
+---
+
+# 5. Step 2：Locator Turn A
+
+创建全新原生 **Luna High Canvas Locator L1**。
+
+只把 `safe-view.json` 与其中当前题题图交给 L1。
+
+L1 输出纯 JSON：
+
+- `query`
+- `expands[]`：2～6 个
+- `structure_focus[]`
+
+先验证：
+
+```bash
+python validate_agent_output.py ^
+  --kind retrieval-signals ^
+  --input "<retrieval-signals.json>"
+```
+
+检索信号只能来自安全题面。
+
+---
+
+# 6. Step 3：确定性 Canvas 召回
+
+认知评测不得由 Main Agent 手工调用 ranker，也不得自行选择 Base / view / engine。
+
+统一运行本 Skill 自己的固定入口：
+
+```bash
+python run_canvas_retrieval.py "<当前题.md>" ^
+  --retrieval-signals "<retrieval-signals.json>" ^
+  --output "<rank-result.json>"
+```
+
+该 wrapper 内部固定复用用户现有程序：
+
+`E:\Flix Windows\.windsurf\skills\math-canvas-knowledge-indexer\scripts\rank_canvas_candidates.py`
+
+并固定：
+
+- Base：`【考研】复习：今日复习.base`
+- view：`普通canvas`
+- membership adapter：`python_canvas_base_adapter_v1`
+- ranker 参数：`--base-engine python`
+- 默认 `--top 5 --verify-final 3`
+
+这里的 Python **不是 Obsidian native 失败后的 fallback**，而是当前 Canvas 知识池的正式 Base 适配层：它确定性读取 `.base` 的 filters，并把这些规则应用到 `.canvas` JSON，包括 `metadata.frontmatter` 中的 `next_review / tags / review_count` 等属性。
+
+这是当前知识池的必要语义，因为实测 Obsidian 原生 `base:query` 对该 Canvas 视图返回 0 条，即使移除 `next_review` 条件也仍为 0；而 Python Canvas adapter 能按同一 Base 规则稳定解析实际 Canvas 集。
+
+硬规则：
+
+- 不允许 Main Agent 改用其他 Base、view 或成员资格算法；
+- 不允许把 Python adapter 描述成“临时 fallback”；
+- `run_canvas_retrieval.py` 必须在 rank result 中写入 Base 文件 SHA-256、Base view、adapter id、ranker SHA-256、base matcher SHA-256 和 retrieval-signals SHA-256；
+- Python Canvas adapter 返回 0 个成员时，本题停止，不得自动扩大到全库搜索；
+- 排名只决定先读谁，不决定最终 selected Canvas。
+
+---
+
+# 7. Step 4：程序构造 Turn B 输入 + continue 同一 Locator
+
+不要由 Main Agent 手工拼候选证据包。
+
+先把检索程序 JSON 保存为 `rank-result.json`，然后运行：
+
+```bash
+python build_locator_payload.py "<当前题.md>" ^
+  --safe-view "<safe-view.json>" ^
+  --retrieval-signals "<retrieval-signals.json>" ^
+  --rank-result "<rank-result.json>" ^
+  --output "<locator-turn-b-payload.json>"
+```
+
+程序会：
+
+- 拒绝不是 `run_canvas_retrieval.py` 生成、或 adapter id / Base hash / view / retrieval-signals hash 不匹配的 rank result；
+- 拒绝 Python Canvas Base adapter 0 候选；
+- 对每个最终候选真实调用 Canvas Reader；
+- 把安全题面、检索信号、候选元数据和真实 Canvas 内容封成唯一 Turn B 输入包。
+
+判断标准只有：
+
+> 题目信号 → Canvas 已有规则/流程 → 本题实际需要的认知动作
+
+然后把 `locator-turn-b-payload.json` **原样 continue 给同一个 Locator L1**。
+
+禁止：
+
+- 创建第二个 Locator 代替 Turn B；
+- Main Agent 自己做最终 selection；
+- Main Agent 手工删改 Turn B payload。
+
+L1 输出：
+
+- `candidate_canvases`
+- `selected_canvases`
+- `rejected_canvases`
+
+selected + rejected 必须完整覆盖 candidates。
+
+---
+
+# 8. Step 5：验证并保存 selection checkpoint
+
+先验证 selection：
+
+```bash
+python validate_agent_output.py ^
+  --kind selection ^
+  --input "<selection.json>" ^
+  --retrieval-signals "<retrieval-signals.json>"
+```
+
+Locator 运行元数据必须来自实际原生子 Agent 调用结果，并记录：
+
+- agent_id；
+- Turn A agent_id；
+- Turn B agent_id；
+- model；
+- effort；
+- Turn A 的 safe-view 输入 SHA-256；
+- Turn A 输出 `retrieval-signals.json` SHA-256；
+- Turn B 的 `locator-turn-b-payload.json` 输入 SHA-256；
+- Turn B 输出 `selection.json` SHA-256；
+- native_subagent=true；
+- devspace_agent=false；
+- answer_exposure_before_freeze=false。
+
+首次 baseline：
+
+```bash
+python save_selection.py "<当前题.md>" ^
+  --safe-view "<safe-view.json>" ^
+  --retrieval-signals "<retrieval-signals.json>" ^
+  --selection-json "<selection.json>" ^
+  --locator-turn-b-payload "<locator-turn-b-payload.json>" ^
+  --locator-meta "<locator-meta.json>"
+```
+
+已有 baseline 的重新测量：
+
+```bash
+python save_selection.py "<当前题.md>" ^
+  --safe-view "<safe-view.json>" ^
+  --retrieval-signals "<retrieval-signals.json>" ^
+  --selection-json "<selection.json>" ^
+  --locator-turn-b-payload "<locator-turn-b-payload.json>" ^
+  --locator-meta "<locator-meta.json>" ^
+  --current
+```
+
+程序验证 Turn A / Turn B 是同一 agent_id 后，写入 `pending_evaluation`。
+
+---
+
+# 9. Step 6：程序生成 Mind Tester 输入
 
 ```bash
 python build_agent_payload.py "<当前题.md>" ^
@@ -144,59 +305,86 @@ python build_agent_payload.py "<当前题.md>" ^
   --output "<mind-test-payload.json>"
 ```
 
-程序自动完成：
+程序自动：
 
-- 从 `## 题目` 提取安全题面；
-- 只从安全题面取得题图引用；
-- 重新真实读取全部 selected Canvas；
-- 生成不含解答、官方解析和 rejected Canvas 的干净输入包。
-
-把生成的 payload **原样交给全新 Luna high 子 Agent**。
-
-Mind Tester 只负责预测：
-
-- `covered`
-- `uncertain`
-- `blocked`
-
-关键非机械步骤必须能回到 selected Canvas。
-
-若遇到第一个必要知识缺口，盲测在该处停止并记录 `first_blocked_step`；这里只停止“独立解题预测”，不是停止之后的全量缺口审计。
+- 重新提取安全题面；
+- 重新真实读取 selected Canvas；
+- 不加入 rejected Canvas；
+- 不加入解答和官方解析；
+- 写入安全视图 provenance。
 
 ---
 
-# 3. 冻结 baseline
+# 10. Step 7～8：全新 Mind Tester → 程序自动冻结 baseline
 
-主 Agent 把第一脑结果和 Mind Tester 输出组成 baseline record，然后调用：
+创建另一个**全新原生 Luna High Mind Tester**。
+
+只把 `mind-test-payload.json` 原样交给它。
+
+Mind Tester 必须输出：
+
+- `prediction`：covered / uncertain / blocked；
+- `confidence`：low / medium / high，仅辅助记录；具体语义见 `references/v2-contracts.md`，不得参与状态转移；
+- `reasoning_path_summary`；
+- `critical_steps[]`；
+- `first_blocked_step`；
+- `missing_rule_candidate`。
+
+每个关键非机械步骤必须有 Canvas 证据：
+
+- `explicit`
+- `derivable`
+- `missing`
+
+**只有 selected Canvas 中存在可审计证据，才能判 explicit / derivable。**
+
+`missing` 出现时不能判 covered。
+
+验证：
 
 ```bash
-python freeze_baseline.py ^
-  --state "<年份目录>\cognitive-evaluation.json" ^
-  --record "<baseline-record.json>"
+python validate_agent_output.py ^
+  --kind mind-test ^
+  --input "<mind-test-output.json>" ^
+  --selection "<selection.json>"
 ```
 
-首次 baseline 冻结后不覆盖。
-
-若 baseline 冻结前 Main Agent、Locator 或其上游上下文已经接触 `## 解答` / `## 官方解析`：
-
-- 当前记录不得宣称 clean，至少标记为 `suspected`，并保留真实污染证据；
-- 已冻结记录不得删除或洗白；
-- 如需得到新的干净测量，必须在**新鲜上下文**中重新开始该题：全新 Luna high Locator 只看安全题面，全新 Luna high Mind Tester 只看程序生成的安全题面 + 最终 selected Canvas；
-- 新测量使用 `--current` 追加，不覆盖首次记录；完成 current Gap Audit、finalize 和验证后，才可解决对应 incident。
-
-若明确做 current 重测：
+然后禁止 Main Agent 手工拼 baseline，直接：
 
 ```bash
-python freeze_baseline.py --current ...
+python freeze_baseline_from_outputs.py "<当前题.md>" ^
+  --selection-json "<selection.json>" ^
+  --mind-test-output "<mind-test-output.json>" ^
+  --mind-test-payload "<mind-test-payload.json>" ^
+  --mind-tester-meta "<mind-tester-meta.json>"
 ```
 
-保留首次 baseline。
+如果已知 baseline 冻结前发生污染，额外：
+
+```bash
+--contamination-evidence "<contamination-evidence.json>"
+```
+
+程序自动：
+
+- 校验 selection checkpoint；
+- 校验 Mind Tester schema；
+- 校验原生 Luna High 元数据；
+- 校验 payload SHA-256；
+- 组装 baseline record；
+- 写 provenance；
+- 决定 `clean / suspected / contaminated`；
+- 非 clean 时自动创建 process incident；
+- 原子冻结首次 baseline 或 current evaluation；
+- 清除对应 `pending_evaluation`。
+
+正常 V2 **不要使用 `freeze_baseline.py` 手工 record 接口**；它只保留历史兼容。
 
 ---
 
-# 4. 程序生成 Full Gap Auditor 输入
+# 11. Step 9：baseline 后解锁官方路线
 
-baseline 冻结后，不要手工重新拼官方解析和 selected Canvas。
+只有 baseline 已冻结，才运行：
 
 ```bash
 python build_agent_payload.py "<当前题.md>" ^
@@ -204,42 +392,39 @@ python build_agent_payload.py "<当前题.md>" ^
   --output "<gap-audit-payload.json>"
 ```
 
-如果官方扫描图确实需要视觉检查，只把**当前题安全裁切图**追加进去：
-
-```bash
---analysis-image "<当前题裁切图绝对路径>"
-```
-
-可重复使用 `--analysis-image`。
-
-程序自动：
-
-- 检查 baseline 已冻结；
-- 从状态读取 selected Canvas；
-- 重新真实读取 selected Canvas；
-- 加入安全题面；
-- 加入当前题文本解答与官方解析；
-- 不自动把整页官方扫描图交给子 Agent。
-
-current evaluation 使用：
+current evaluation：
 
 ```bash
 --current-evaluation-id "<evaluation_id>"
 ```
 
+需要官方扫描图视觉检查时，只追加当前题安全裁切：
+
+```bash
+--analysis-image "<当前题裁切图绝对路径>"
+```
+
+答案内容唯一门禁是：
+
+`extract_solution_view.py`
+
+`build_agent_payload.py` 不允许绕过它直接读取答案区。
+
 ---
 
-# 5. Luna high Full Gap Auditor：必须找全缺口
+# 12. Step 10：全新 Full Gap Auditor
 
-把 gap-audit payload 原样交给另一个全新 Luna high 子 Agent。
+创建第三个**全新原生 Luna High Full Gap Auditor**。
 
-它不是重新预测 baseline，而是沿官方路线从第一步检查到最后一步：
+只把 `gap-audit-payload.json` 原样交给它。
 
-> 每一个关键非机械步骤，selected Canvas 是否已经提供足够的知识、触发条件、适用边界、方法选择和连接关系？
+它不重新预测 baseline，而是沿官方路线从第一步审计到最后一步：
 
-**发现第一个缺口后必须继续，直到整条官方路线检查结束。**
+> 每一个关键非机械步骤，selected Canvas 是否已经提供足够的知识、触发条件、边界、方法选择和连接关系？
 
-输出必须是纯 JSON：
+发现第一个缺口后必须继续，直到整条路线结束。
+
+输出：
 
 ```json
 {
@@ -248,7 +433,7 @@ current evaluation 使用：
 }
 ```
 
-每个 gap 至少包含：
+每个 gap 必须包含：
 
 - `gap_id`
 - `route_step`
@@ -258,126 +443,117 @@ current evaluation 使用：
 - `recommended_canvas`
 - `recommended_addition`
 
-其中 `route_step / missing_knowledge / why_current_canvas_is_insufficient / recommended_addition` 里的数学内容必须直接使用 Obsidian LaTeX 公式格式：
-
-- 数学变量、函数、等式、不等式、导数、绝对值、指数、对数等都写成 `$...$`；
-- 例如写 `$f(x)f'(x)>0$`、`$F(x)=f^2(x)$`、`$|f(1)|>|f(-1)|$`；
-- 不要把 `f(x)f'(x)>0`、`F(x)=f²(x)`、`|f(1)|>|f(-1)|` 作为普通文本输出。
-- `finalize_question.py` 会拒绝明显仍含裸公式的 gap JSON，避免普通文本公式进入 Obsidian。
-
-若无法确定应该补到哪张 Canvas：
+无法确定补哪张 Canvas：
 
 ```json
 "recommended_canvas": "unresolved"
 ```
 
-不要猜。
+数学变量、函数、等式、不等式、导数、绝对值、指数、对数等全部使用 Obsidian LaTeX：
 
-即使 baseline 是 `covered`，也必须完整审计；确认无缺口时输出 `gap_count: 0`。
+- 正确：`$f(x)f'(x)>0$`
+- 正确：`$F(x)=f^2(x)$`
+- 正确：`$|f(1)|>|f(-1)|$`
+
+验证：
+
+```bash
+python validate_agent_output.py ^
+  --kind gap-audit ^
+  --input "<gap-output.json>"
+```
+
+即使 baseline 是 covered，也必须完整审计。
 
 ---
 
-# 6. 程序统一 finalize
+# 13. Step 11：唯一 finalize 写回
 
-**不要手工找《数学2027年知识点补充》、不要手工改 YAML、不要手工插嵌入，也不要手工做 Phase 8。**
-
-直接：
+正常 V2 必须提供 Auditor 的真实 payload 和元数据：
 
 ```bash
 python finalize_question.py "<当前题.md>" ^
-  --gap-json "<Full Gap Auditor 输出.json>"
+  --gap-json "<gap-output.json>" ^
+  --gap-payload "<gap-audit-payload.json>" ^
+  --auditor-meta "<full-gap-auditor-meta.json>"
 ```
 
-程序会从题目绝对路径自动推导：
-
-- 年份目录；
-- `manifest.json`；
-- `cognitive-evaluation.json`；
-- `question_id`；
-- 总真题根目录；
-- `数学2027年知识点补充.md`。
-
-并自动完成：
-
-1. 把 Full Gap Auditor 的完整 `knowledge_gaps[]` 正文写入当前题自己的：
-   ```md
-   ## 知识缺口
-   ```
-   若题目已经存在 `## 知识点补充`，则复用该标题，不额外创建重复标题；
-2. 总文件 `数学2027年知识点补充.md` **不保存缺口正文，也不使用 `![[...]]` 嵌入**；它是“知识缺口待处理清单”，按年份分组，每题只保留一条 Obsidian checklist 双链：
-   ```md
-   # 数学2027年知识点补充
-
-   ## 2017
-   - [ ] [[【数学真题】2017选择题：第2题#知识缺口]]
-   - [ ] [[【数学真题】2017选择题：第3题#知识缺口]]
-   - [ ] [[【数学真题】2017选择题：第4题#知识缺口]]
-   ```
-   规则：
-   - 双链只写笔记名，不带目录，不带 `.md`；
-   - 默认新条目使用 `- [ ] [[题目名#知识缺口]]`；
-   - 如果题目复用的是 `## 知识点补充`，则链接对应写成 `[[题目名#知识点补充]]`；
-   - 用户手动勾选为 `- [x]` 后，后续重复 finalize 必须保留已完成状态，不得重置为 `- [ ]`；
-   - 已存在条目重复 finalize 时保留原有清单位置；只有首次出现的新题才追加到对应年份清单末尾；
-3. 兼容旧格式：若总文件里仍存在旧的 `## <question_id>` + 缺口正文、`![[题目#知识缺口]]` 嵌入或普通裸双链，当前题再次 finalize 时自动移除旧表示，并转换成标准 checklist 双链；
-4. 同步 selected Canvas 到 frontmatter `题目来源`；
-5. 移除误写入的 rejected Canvas；
-6. 根据 prediction 自动维护唯一预测标签：
-   - `covered` → `预测熟练`
-   - `uncertain` → `预测不确定`
-   - `blocked` → `预测不熟练`
-7. 更新状态中的 `gap_count / knowledge_gaps / gap_audit_complete / writeback_complete`；
-8. 自动执行 Phase 8：
-   - `## 题目 / ## 解答 / ## 官方解析` 内容不变；
-   - 当前题自己的知识缺口正文数量与 Auditor 输出一致；
-   - 总知识点补充文件只包含当前题对应的 checklist 双链，不重复保存正文，也不使用 `![[...]]` 嵌入；
-   - selected Canvas 已写入；
-   - rejected Canvas 未写入；
-   - 预测标签唯一且正确；
-   - baseline 仍 frozen，prediction 未被改写。
-9. 全部通过后标记 `phase8_verified=true`。
-
-若 finalize 验证失败，脚本回滚本次涉及的题目、总知识点补充文件和状态文件。
-
-current evaluation 使用：
+current evaluation：
 
 ```bash
 --current-evaluation-id "<evaluation_id>"
 ```
 
+程序统一完成：
+
+- 当前题知识缺口正文；
+- 总 `数学2027年知识点补充.md` checklist 双链；
+- selected Canvas → frontmatter `题目来源`；
+- rejected Canvas 移除；
+- 唯一 prediction 标签；
+- gap/state 更新；
+- provenance 更新；
+- Phase 8；
+- 失败回滚。
+
+如果这是一个 clean current evaluation，并且存在要求 `clean_current_finalize` 的污染 incident，只有在 Gap Audit + finalize + Phase 8 全通过后程序才自动解决 incident。
+
 ---
 
-# 7. 下一题与年度报告
-
-每题 finalize 后再次运行：
+# 14. Step 12：重新 status
 
 ```bash
-python evaluation_status.py "<年份目录>"
+python evaluation_status.py "<年份目录或当前题.md>"
 ```
 
-程序会直接给出下一题和 `next_action`，不要人工重新判断。
+不要人工决定下一题。
 
-整年完成后：
+整年真正完成且没有 unresolved incident 后：
 
 ```bash
 python evaluation_status.py "<年份目录>" --report
 ```
 
-自动生成/刷新：
+---
 
-`<年份目录>\<年份>年认知预测报告.md`
+# 15. stop_process_issue
 
-报告从状态文件直接汇总：
+当 `next_action=stop_process_issue`：
 
-- covered / uncertain / blocked；
-- clean / suspected / contaminated；
-- selected Canvas；
-- first blocked step；
-- 完整 `knowledge_gaps[]`；
-- 每题闭环完成状态。
+1. 查看 status 返回的 `unresolved_process_incidents`；
+2. 不得正常跳到下一题或生成年度报告；
+3. 普通流程问题用 `process_incident.py` 处理；
+4. contamination incident 若 `resolution_condition=clean_current_finalize`，必须重新进行一次全新的 clean current evaluation；
+5. 不得直接编辑状态文件把 incident 标成 resolved。
 
 ---
 
-# 成功标准
+# 16. 成功标准
 
-> **程序负责准备输入、状态、文件写回和验证；第一脑负责把 Canvas 找准；Mind Tester 负责判断能不能独立做出；Full Gap Auditor 负责把整道题所有知识缺口完整找全。**
+一次有效评测必须同时满足：
+
+- 固定的 Python Canvas Base adapter 按 `.base` 规则决定候选成员资格，并记录 Base / adapter / ranker provenance；
+- Locator 两轮是同一个 Luna High agent_id；
+- Mind Tester 是独立的新 Luna High；
+- 每个关键步骤都有 selected Canvas 证据或明确 missing；
+- baseline 由程序从真实输出自动组装；
+- provenance 能回溯安全题面、selection、payload、Agent ID、model、effort 和 SHA-256；
+- contamination 由程序判定，不能手工洗白；
+- Full Gap Auditor 是 baseline 后的新 Luna High；
+- finalize 验证题面/解答/官方解析未被改写；
+- unresolved incident 会真正阻塞流程。
+
+> **AI 只判断；程序决定什么输入有效、什么状态可进入下一步。**
+
+---
+
+## 暂不升级
+
+`references/future-upgrades.md` 中的：
+
+- `necessary_gaps`
+- `optional_enrichment`
+
+继续保持 future upgrade。
+
+在真实批量数据证明 Gap Auditor 存在系统性过度扩展之前，不把这两类引入主流程。

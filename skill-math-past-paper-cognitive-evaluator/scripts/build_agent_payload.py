@@ -7,17 +7,18 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 from typing import Any
 
 from _workflow_common import (
+    canonical_json_sha256,
     canvas_path,
     derive_question_context,
     get_question_record,
     load_jsonish,
     read_json,
+    validate_selection_payload,
     vault_root_for,
     workspace_root,
 )
@@ -26,20 +27,6 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
-
-H2_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
-EMBED_RE = re.compile(r"!\[\[([^\]]+)\]\]")
-
-
-def extract_section(text: str, heading: str) -> str:
-    matches = list(H2_RE.finditer(text))
-    for i, match in enumerate(matches):
-        if match.group(1).strip() == heading:
-            start = match.end()
-            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-            return text[start:end].strip()
-    return ""
-
 
 def run_json(command: list[str]) -> dict[str, Any]:
     completed = subprocess.run(
@@ -82,9 +69,8 @@ def load_selected(
 ) -> tuple[list[Any], str]:
     if selection_json:
         data = load_jsonish(selection_json.resolve())
-        selected = data.get("selected_canvases")
-        if not isinstance(selected, list):
-            raise ValueError("selection JSON 缺少 selected_canvases[]")
+        validate_selection_payload(data)
+        selected = data["selected_canvases"]
         return selected, str(selection_json.resolve())
 
     if not ctx.state_path.is_file():
@@ -156,6 +142,7 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
             "image_embeds": image_refs,
             "images": question_images,
         },
+        "safe_view_sha256": canonical_json_sha256(safe_view),
         "selected_canvases": selected,
         "selected_canvas_contents": selected_contents,
         "selection_source": selection_source,
@@ -164,8 +151,14 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
     if args.mode == "mind-test":
         common["instructions"] = (
             "只使用 safe_question 与 selected_canvas_contents 做独立盲测。"
-            "不得使用解答、官方解析、rejected Canvas 或模型额外知识补非机械缺口。"
-            "输出 prediction、confidence、reasoning_path_summary、first_blocked_step、missing_rule_candidate。"
+            "不得读取解答、官方解析或 rejected Canvas。"
+            "对每一个关键非机械步骤都必须输出 critical_steps[] 证据链："
+            "step、coverage(explicit/derivable/missing)、supporting_canvas、supporting_evidence。"
+            "只有 selected Canvas 中存在可审计证据时才允许 explicit/derivable；"
+            "coverage=missing 时 prediction 必须为 blocked，不能判 covered。"
+            "confidence 只允许 low/medium/high，且只作辅助记录，不得覆盖证据规则。"
+            "同时输出 prediction、confidence、reasoning_path_summary、critical_steps、"
+            "first_blocked_step、missing_rule_candidate。"
         )
         common["forbidden_fields_present"] = False
         return common
@@ -177,11 +170,31 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
     if record.get("baseline_frozen") is not True:
         raise ValueError("gap-audit 只能在 baseline 冻结后运行")
 
-    # Only after the frozen-baseline gate may this process read answer-bearing sections.
-    note_text = ctx.question_file.read_text(encoding="utf-8")
-    solution = extract_section(note_text, "解答")
-    official = extract_section(note_text, "官方解析")
-    official_refs = EMBED_RE.findall(solution + "\n" + official)
+    # The only answer-bearing gate is extract_solution_view.py.
+    solution_extractor = (
+        root
+        / ".windsurf"
+        / "skills"
+        / "kaoyan-cognitive-twin"
+        / "skill-math-past-paper-cognitive-evaluator"
+        / "scripts"
+        / "extract_solution_view.py"
+    )
+    solution_command = [
+        sys.executable,
+        str(solution_extractor),
+        str(ctx.question_file),
+        "--state",
+        str(ctx.state_path),
+        "--question-id",
+        ctx.question_id,
+    ]
+    if args.current_evaluation_id:
+        solution_command.extend(["--current-evaluation-id", args.current_evaluation_id])
+    solution_view = run_json(solution_command)
+    solution = str(solution_view.get("solution_markdown") or "")
+    official = str(solution_view.get("official_analysis_markdown") or "")
+    official_refs = list(solution_view.get("image_embeds") or [])
 
     crop_paths: list[str] = []
     for raw in args.analysis_image or []:

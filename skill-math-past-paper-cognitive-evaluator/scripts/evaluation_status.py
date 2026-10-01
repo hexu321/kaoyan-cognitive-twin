@@ -74,7 +74,14 @@ def selected_names(record: dict[str, Any] | None) -> list[str]:
 def question_status(year: int, entry: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     qid = f"{year}-Q{int(entry['question_number'])}"
     original = state.get("questions", {}).get(qid)
-    record = active_record(original if isinstance(original, dict) else None)
+    pending = (
+        original.get("pending_evaluation")
+        if isinstance(original, dict)
+        else None
+    )
+    record = pending if isinstance(pending, dict) else active_record(
+        original if isinstance(original, dict) else None
+    )
     stage, next_action = question_stage(record)
     return {
         "question_id": qid,
@@ -130,43 +137,69 @@ def build_status(target: Path) -> dict[str, Any]:
         current = next_question
 
     incidents = state.get("process_incidents", [])
-    unresolved_ids = {
-        incident.get("question_id")
+    unresolved_incidents = [
+        incident
         for incident in incidents
         if isinstance(incident, dict)
         and incident.get("status") == "stopped_process_issue"
         and not incident.get("resolved_at")
-    } if isinstance(incidents, list) else set()
+    ] if isinstance(incidents, list) else []
+    completed = sum(item["stage"] == "complete" for item in statuses)
+    questions_complete = completed == len(statuses) and bool(statuses)
+
+    unresolved_ids = {
+        incident.get("question_id")
+        for incident in unresolved_incidents
+    }
     blocker = next((item for item in statuses if item["question_id"] in unresolved_ids), None)
     if blocker:
         blocker["stage"] = "stopped_process_issue"
         blocker["next_action"] = "stop_process_issue"
         current = next_question = blocker
 
-    completed = sum(item["stage"] == "complete" for item in statuses)
+    workflow_blocked = bool(unresolved_incidents)
     payload = {
         "year": year,
         "year_dir": str(year_dir),
         "state_file": str(state_path),
         "total_questions": len(statuses),
         "completed_questions": completed,
-        "year_complete": completed == len(statuses) and bool(statuses),
+        "questions_complete": questions_complete,
+        "year_complete": questions_complete and not workflow_blocked,
         "current": current,
         "next_question": next_question,
         "next_action": (
-            "generate_year_report"
-            if completed == len(statuses) and statuses
-            else (next_question["next_action"] if next_question else "no_questions")
+            "stop_process_issue"
+            if workflow_blocked
+            else (
+                "generate_year_report"
+                if questions_complete
+                else (next_question["next_action"] if next_question else "no_questions")
+            )
         ),
         "questions": statuses,
         "process_incident_count": len(state.get("process_incidents", []))
         if isinstance(state.get("process_incidents", []), list)
         else 0,
+        "unresolved_process_incidents": unresolved_incidents,
     }
     return payload
 
 
 def render_report(year_dir: Path) -> Path:
+    status = build_status(year_dir)
+    if status.get("next_action") == "stop_process_issue":
+        unresolved = status.get("unresolved_process_incidents", [])
+        ids = [
+            str(item.get("incident_id") or "?")
+            for item in unresolved
+            if isinstance(item, dict)
+        ]
+        raise RuntimeError(
+            "存在 unresolved process incident，禁止生成年度报告："
+            + ", ".join(ids)
+        )
+
     manifest = read_json(year_dir / "manifest.json")
     state_path = year_dir / "cognitive-evaluation.json"
     state = read_json(state_path) if state_path.is_file() else {"questions": {}}
