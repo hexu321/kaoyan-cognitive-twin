@@ -184,7 +184,7 @@ python run_canvas_retrieval.py "<当前题.md>" ^
 - view：`普通canvas`
 - membership adapter：`python_canvas_base_adapter_v1`
 - ranker 参数：`--base-engine python`
-- 默认 `--top 5 --verify-final 3`
+- 默认 `--top 5 --verify-final 3`；题目关联专用过滤固定 `--min-canvas-colons 2`，仅允许文件名至少包含两个中文全角冒号 `：` 的 Canvas 进入排序与选择；其他流程复用同一个 ranker，不另建检索器。
 
 这里的 Python **不是 Obsidian native 失败后的 fallback**，而是当前 Canvas 知识池的正式 Base 适配层：它确定性读取 `.base` 的 filters，并把这些规则应用到 `.canvas` JSON，包括 `metadata.frontmatter` 中的 `next_review / tags / review_count` 等属性。
 
@@ -197,6 +197,7 @@ python run_canvas_retrieval.py "<当前题.md>" ^
 - `run_canvas_retrieval.py` 必须在 rank result 中写入 Base 文件 SHA-256、Base view、adapter id、ranker SHA-256、base matcher SHA-256 和 retrieval-signals SHA-256；
 - Python Canvas adapter 返回 0 个成员时，本题停止，不得自动扩大到全库搜索；
 - 排名只决定先读谁，不决定最终 selected Canvas。
+- selection 校验和 finalize 写回均必须重复检查 Canvas 文件名的双冒号约束；只清理 `题目来源` 中不合规的 Canvas 引用，不删除讲义、PDF 等非 Canvas 来源。历史状态中若 selected Canvas 不满足规则，必须停止写回并重新选择，不得悄悄改写证据。
 
 ---
 

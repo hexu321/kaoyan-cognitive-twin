@@ -88,7 +88,7 @@ python run_canvas_retrieval.py "<当前题.md>" ^
   --output "<rank-result.json>"
 ```
 
-该脚本固定使用 `python_canvas_base_adapter_v1`，把 `【考研】复习：今日复习.base` 的规则确定性应用到 Canvas JSON（包括 `metadata.frontmatter`）。然后再通过 `build_locator_payload.py` 真实读取候选并生成唯一的 `locator-turn-b-payload.json`，把这个 payload 原样 continue 给同一个 Locator。
+该脚本固定使用 `python_canvas_base_adapter_v1`，把 `【考研】复习：今日复习.base` 的规则确定性应用到 Canvas JSON（包括 `metadata.frontmatter`），并通过共用的 `math-canvas-knowledge-indexer/scripts/rank_canvas_candidates.py --min-canvas-colons 2` 在检索阶段排除文件名不足两个中文全角冒号 `：` 的 Canvas。然后再通过 `build_locator_payload.py` 真实读取候选并生成唯一的 `locator-turn-b-payload.json`，把这个 payload 原样 continue 给同一个 Locator。
 
 输出：
 
@@ -111,6 +111,7 @@ python run_canvas_retrieval.py "<当前题.md>" ^
 - selected 与 rejected 不得重叠；
 - selected + rejected 必须完整覆盖 candidate；
 - 非 candidate 不得进入 selected/rejected；
+- candidate / selected / rejected 中所有 Canvas 文件名必须至少包含两个 `：`；保存 checkpoint、写回和 Phase 8 必须拒绝或清理违规链接，同时保留非 Canvas 来源；
 - 排名只决定先读谁，不能替代 Locator 的最终语义裁定。
 
 验证：

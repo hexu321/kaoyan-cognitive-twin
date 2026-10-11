@@ -15,6 +15,8 @@ from _workflow_common import (
     CANVAS_BASE_ADAPTER_ID,
     CANVAS_BASE_RELATIVE_PATH,
     CANVAS_BASE_VIEW,
+    MIN_CANVAS_COLONS,
+    canvas_name_is_linkable,
     derive_question_context,
     load_jsonish,
     sha256_file,
@@ -120,6 +122,8 @@ def main() -> int:
         command.extend(["--expand", expand])
     command.extend(
         [
+            "--min-canvas-colons",
+            str(MIN_CANVAS_COLONS),
             "--top",
             str(args.top),
             "--verify-final",
@@ -131,14 +135,19 @@ def main() -> int:
     rank = run_json(command, cwd=root)
     if rank.get("base_engine") != "python":
         raise RuntimeError("ranker did not use the required Python Canvas Base adapter")
+    if rank.get("min_canvas_colons") != MIN_CANVAS_COLONS:
+        raise RuntimeError("ranker did not apply the required Canvas filename filter")
     if int(rank.get("base_match_count") or 0) <= 0:
         raise RuntimeError("Python Canvas Base adapter returned 0 members; stop instead of widening scope")
     results = rank.get("results")
     if not isinstance(results, list) or not results:
         raise RuntimeError("ranker returned no Canvas results")
+    if any(not isinstance(item, dict) or not canvas_name_is_linkable(str(item.get("path") or "")) for item in results):
+        raise RuntimeError("ranker results contain Canvas filenames with fewer than two full-width Chinese colons")
 
     rank["retrieval_contract"] = {
         "adapter_id": CANVAS_BASE_ADAPTER_ID,
+        "min_canvas_colons": MIN_CANVAS_COLONS,
         "membership_semantics": (
             "Apply the .base filters deterministically to Canvas JSON, including "
             "metadata.frontmatter; this is the canonical membership adapter for this Canvas corpus."

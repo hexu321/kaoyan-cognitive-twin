@@ -30,6 +30,49 @@ class V2ContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "完整覆盖|二分裁定"):
             common.validate_selection_payload(payload)
 
+    def test_selection_rejects_canvas_with_only_one_fullwidth_colon(self) -> None:
+        valid = canvas("【数学】联系：极限：单调有界.canvas")
+        invalid = canvas("【数学】联系：极限.canvas")
+        payload = {
+            "candidate_canvases": [valid, invalid],
+            "selected_canvases": [valid, invalid],
+            "rejected_canvases": [],
+        }
+        with self.assertRaisesRegex(ValueError, "至少包含两个中文全角冒号"):
+            common.validate_selection_payload(payload)
+
+    def test_source_writeback_preserves_noncanvas_links_and_removes_invalid(self) -> None:
+        valid = canvas("C:/vault/【考研数学】联系：函数极限：单调有界.canvas")
+        old = (
+            '题目来源:\n'
+            '  - "[[讲义资源.md]]"\n'
+            '  - "[[【考研数学】联系：函数极限.canvas]]"\n'
+            '  - "[[课程.pdf#page=2|课程，第二页]]"\n'
+            '  - "[[原有：方法：归纳.canvas]]"\n'
+            'tags:\n  - 错题'
+        )
+        result = common.sync_frontmatter(old, [valid], [], "covered", Path("C:/vault"))
+        self.assertNotIn("[[【考研数学】联系：函数极限.canvas]]", result)
+        self.assertIn('  - "[[讲义资源.md]]"', result)
+        self.assertIn('  - "[[课程.pdf#page=2|课程，第二页]]"', result)
+        self.assertIn('  - "[[原有：方法：归纳.canvas]]"', result)
+        self.assertIn('  - "[[【考研数学】联系：函数极限：单调有界.canvas]]"', result)
+        self.assertEqual(result.count("预测熟练"), 1)
+
+    def test_writeback_never_adds_invalid_selected_canvas(self) -> None:
+        with self.assertRaisesRegex(ValueError, "至少包含两个中文全角冒号"):
+            common.sync_frontmatter(
+                '题目来源:\n  - "[[讲义资源.md]]"',
+                [canvas("【数学】联系：极限.canvas")], [], "covered", Path("."),
+            )
+
+    def test_writeback_refuses_unsafe_mixed_source_line(self) -> None:
+        with self.assertRaisesRegex(ValueError, "混合链接"):
+            common.sync_frontmatter(
+                '题目来源:\n  - "[[讲义资源.md]], [[【数学】联系：极限.canvas]]"',
+                [], [], "covered", Path("."),
+            )
+
     def test_mind_test_missing_cannot_be_covered(self) -> None:
         payload = {
             "prediction": "covered",
@@ -173,8 +216,10 @@ class V2ContractTest(unittest.TestCase):
             rank = {
                 "base_engine": "python",
                 "base_match_count": 1,
+                "min_canvas_colons": common.MIN_CANVAS_COLONS,
                 "retrieval_contract": {
                     "adapter_id": common.CANVAS_BASE_ADAPTER_ID,
+                    "min_canvas_colons": common.MIN_CANVAS_COLONS,
                     "base_view": common.CANVAS_BASE_VIEW,
                     "retrieval_signals_sha256": common.sha256_file(signals_path),
                     "base_file": str(base_file.resolve()),

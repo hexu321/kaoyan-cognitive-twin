@@ -16,6 +16,7 @@ from _workflow_common import (
     PREDICTION_TAGS,
     canvas_wikilink,
     derive_question_context,
+    invalid_canvas_source_link,
     extract_h2_section,
     get_question_record,
     join_frontmatter,
@@ -86,6 +87,9 @@ def verify(
         errors.append("题目/解答/官方解析正文发生变化")
 
     frontmatter, _ = split_frontmatter(question_text)
+    source_match = re.search(r"(?m)^题目来源:\n((?:[ \t].*(?:\n|$))*)", frontmatter)
+    if source_match and any(invalid_canvas_source_link(line) for line in source_match.group(1).splitlines()):
+        errors.append("题目来源仍含不足两个中文全角冒号（：）的 Canvas 链接")
     selected = record.get("selected_canvases", [])
     rejected = record.get("rejected_canvases", [])
     for item in selected:

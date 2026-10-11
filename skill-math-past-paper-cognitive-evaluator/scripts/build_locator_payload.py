@@ -15,6 +15,8 @@ from _workflow_common import (
     CANVAS_BASE_ADAPTER_ID,
     CANVAS_BASE_RELATIVE_PATH,
     CANVAS_BASE_VIEW,
+    MIN_CANVAS_COLONS,
+    canvas_name_is_linkable,
     derive_question_context,
     load_jsonish,
     sha256_file,
@@ -52,6 +54,8 @@ def validate_rank_contract(
 ) -> dict[str, Any]:
     if rank.get("base_engine") != "python":
         raise ValueError("认知评测只接受 Python Canvas Base adapter 生成的 rank result")
+    if rank.get("min_canvas_colons") != MIN_CANVAS_COLONS:
+        raise ValueError("rank result 未使用认知评测要求的 Canvas 文件名双冒号过滤")
     if int(rank.get("base_match_count") or 0) <= 0:
         raise ValueError("Python Canvas Base adapter 没有候选；拒绝构造 Turn B payload")
 
@@ -60,6 +64,8 @@ def validate_rank_contract(
         raise ValueError("rank result 缺少 retrieval_contract；必须由 run_canvas_retrieval.py 生成")
     if contract.get("adapter_id") != CANVAS_BASE_ADAPTER_ID:
         raise ValueError("rank result adapter_id 与认知评测固定 Canvas Base adapter 不一致")
+    if contract.get("min_canvas_colons") != MIN_CANVAS_COLONS:
+        raise ValueError("rank result retrieval_contract 缺少双冒号过滤约束")
     if contract.get("base_view") != CANVAS_BASE_VIEW:
         raise ValueError("rank result base_view 与认知评测固定视图不一致")
     if str(contract.get("retrieval_signals_sha256") or "") != sha256_file(signals_path):
@@ -151,6 +157,8 @@ def main() -> int:
         if not isinstance(raw_path, str) or not raw_path.strip():
             parser.error(f"rank results[{index}] 缺少 path")
         path = str(Path(raw_path).resolve())
+        if not canvas_name_is_linkable(path):
+            parser.error(f"Canvas 文件名少于两个中文全角冒号（：）：{path}")
         if path in seen:
             parser.error(f"rank results 存在重复 path：{path}")
         seen.add(path)
@@ -194,6 +202,7 @@ def main() -> int:
         "rank_metadata": {
             "base_engine": rank.get("base_engine"),
             "base_adapter_id": retrieval_contract.get("adapter_id"),
+            "min_canvas_colons": retrieval_contract.get("min_canvas_colons"),
             "base_file": retrieval_contract.get("base_file"),
             "base_file_sha256": retrieval_contract.get("base_file_sha256"),
             "base_view": retrieval_contract.get("base_view"),

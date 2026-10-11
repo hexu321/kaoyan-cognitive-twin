@@ -25,6 +25,7 @@ REQUIRED_AGENT_MODEL = "gpt-6-luna"
 REQUIRED_REASONING_EFFORT = "high"
 CANVAS_BASE_ADAPTER_ID = "python_canvas_base_adapter_v1"
 CANVAS_BASE_VIEW = "普通canvas"
+MIN_CANVAS_COLONS = 2
 CANVAS_BASE_RELATIVE_PATH = Path(
     "A4专题研究/B12考研数学/00_index/【考研】复习：今日复习.base"
 )
@@ -189,6 +190,19 @@ def canvas_path(item: Any) -> str:
     raise ValueError(f"无法从 Canvas 项中取得 path：{item!r}")
 
 
+def canvas_name_is_linkable(value: str) -> bool:
+    return Path(value.replace("\\", "/")).name.count("：") >= MIN_CANVAS_COLONS
+
+
+def invalid_canvas_source_link(line: str) -> bool:
+    for contents in re.findall(r"\[\[([^\]]+)\]\]", line):
+        target = contents.split("|", 1)[0].split("#", 1)[0]
+        filename = Path(target.replace("\\", "/")).name
+        if filename.lower().endswith(".canvas") and not canvas_name_is_linkable(filename):
+            return True
+    return False
+
+
 def canvas_wikilink(
     item: Any,
     *,
@@ -283,6 +297,9 @@ def sync_frontmatter(
 
     lines = frontmatter.split("\n")
     all_canvases = selected_canvases + rejected_canvases
+    invalid_selected = [canvas_path(item) for item in selected_canvases if not canvas_name_is_linkable(canvas_path(item))]
+    if invalid_selected:
+        raise ValueError(f"selected Canvas 文件名必须至少包含两个中文全角冒号（：）：{invalid_selected}")
     selected_links = [
         canvas_wikilink(item, all_items=all_canvases, vault_root=vault_root)
         for item in selected_canvases
@@ -294,12 +311,18 @@ def sync_frontmatter(
 
     source_block = _find_key_block(lines, "题目来源")
     if source_block is None:
+        if any(re.match(r"^题目来源\s*:", line) for line in lines):
+            raise ValueError("题目来源必须使用 YAML 列表格式，拒绝覆盖已有内联属性")
         lines.extend(["题目来源:"] + [f'  - "{link}"' for link in selected_links])
     else:
         start, end = source_block
         block = lines[start + 1 : end]
         cleaned: list[str] = []
         for line in block:
+            if invalid_canvas_source_link(line):
+                if len(re.findall(r"\[\[[^\]]+\]\]", line)) != 1:
+                    raise ValueError("题目来源含混合链接，不能安全地只移除违规 Canvas")
+                continue
             if any(link in line for link in rejected_links):
                 continue
             cleaned.append(line)
@@ -577,6 +600,9 @@ def validate_selection_payload(
         raise ValueError(
             f"Locator 必须对全部候选完成二分裁定；未裁定={sorted(missing)}，非候选={sorted(extra)}"
         )
+    invalid = [path for path in candidate_paths if not canvas_name_is_linkable(path)]
+    if invalid:
+        raise ValueError(f"候选 Canvas 文件名必须至少包含两个中文全角冒号（：）：{invalid}")
 
     if retrieval_signals is not None:
         validate_retrieval_signals(retrieval_signals)
