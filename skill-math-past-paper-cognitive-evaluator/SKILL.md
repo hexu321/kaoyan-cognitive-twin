@@ -490,6 +490,7 @@ current evaluation：
 - 总 `数学2027年知识点补充.md` checklist 双链；
 - selected Canvas → frontmatter `题目来源`；
 - rejected Canvas 移除；
+- 若 selected 与 rejected 中存在同名 Canvas，frontmatter 使用相对 Vault 根目录的路径双链，避免 basename 碰撞造成错验或错误链接；
 - 唯一 prediction 标签；
 - gap/state 更新；
 - provenance 更新；

@@ -31,6 +31,7 @@ from _workflow_common import (
     upsert_question_gap_content,
     validate_agent_metadata,
     validate_gap_payload,
+    vault_root_for,
     write_json_atomic,
     write_text_atomic,
 )
@@ -88,11 +89,19 @@ def verify(
     selected = record.get("selected_canvases", [])
     rejected = record.get("rejected_canvases", [])
     for item in selected:
-        link = canvas_wikilink(item)
+        link = canvas_wikilink(
+            item,
+            all_items=selected + rejected,
+            vault_root=vault_root_for(ctx.question_file),
+        )
         if link not in frontmatter:
             errors.append(f"缺少 selected Canvas：{link}")
     for item in rejected:
-        link = canvas_wikilink(item)
+        link = canvas_wikilink(
+            item,
+            all_items=selected + rejected,
+            vault_root=vault_root_for(ctx.question_file),
+        )
         if link in frontmatter:
             errors.append(f"误写 rejected Canvas：{link}")
 
@@ -230,7 +239,13 @@ def main() -> int:
     if not isinstance(selected, list) or not isinstance(rejected, list):
         parser.error("状态中的 selected_canvases / rejected_canvases 必须为数组")
 
-    new_frontmatter = sync_frontmatter(frontmatter, selected, rejected, original_prediction)
+    new_frontmatter = sync_frontmatter(
+        frontmatter,
+        selected,
+        rejected,
+        original_prediction,
+        vault_root_for(ctx.question_file),
+    )
 
     gap_body = markdown_gap_body(gaps)
     new_body, gap_heading = upsert_question_gap_content(body, gap_body)

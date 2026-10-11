@@ -189,11 +189,23 @@ def canvas_path(item: Any) -> str:
     raise ValueError(f"无法从 Canvas 项中取得 path：{item!r}")
 
 
-def canvas_wikilink(item: Any) -> str:
+def canvas_wikilink(
+    item: Any,
+    *,
+    all_items: list[Any] | None = None,
+    vault_root: Path | None = None,
+) -> str:
     value = canvas_path(item)
     name = Path(value).name if value else value
     if not name:
         raise ValueError("Canvas 路径为空")
+    if all_items is not None:
+        duplicate_name = sum(Path(canvas_path(other)).name == name for other in all_items) > 1
+        if duplicate_name:
+            if vault_root is None:
+                raise ValueError(f"同名 Canvas 需要 Vault 根目录以生成唯一链接：{name}")
+            relative = Path(value).resolve().relative_to(vault_root.resolve()).as_posix()
+            return f"[[{relative}]]"
     return f"[[{name}]]"
 
 
@@ -264,13 +276,21 @@ def sync_frontmatter(
     selected_canvases: list[Any],
     rejected_canvases: list[Any],
     prediction: str,
+    vault_root: Path,
 ) -> str:
     if prediction not in PREDICTION_TAGS:
         raise ValueError(f"未知 prediction：{prediction}")
 
     lines = frontmatter.split("\n")
-    selected_links = [canvas_wikilink(item) for item in selected_canvases]
-    rejected_links = {canvas_wikilink(item) for item in rejected_canvases}
+    all_canvases = selected_canvases + rejected_canvases
+    selected_links = [
+        canvas_wikilink(item, all_items=all_canvases, vault_root=vault_root)
+        for item in selected_canvases
+    ]
+    rejected_links = {
+        canvas_wikilink(item, all_items=all_canvases, vault_root=vault_root)
+        for item in rejected_canvases
+    }
 
     source_block = _find_key_block(lines, "题目来源")
     if source_block is None:
