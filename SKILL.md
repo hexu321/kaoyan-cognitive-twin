@@ -229,6 +229,9 @@ A useful long-term system should show both:
 - `skill-math-past-paper-preprocessor/SKILL.md`
   - Read and execute when performing the first-stage preprocessing of mathematics past-paper PDFs and official solution PDFs into year-based, one-question-at-a-time Obsidian question files.
 
+- `skill-circuit-past-paper-preprocessor/SKILL.md`
+  - Read and execute when preprocessing FuZhou University circuit past-paper PDFs and their answer PDFs from the dedicated `真题pdf` source directory into `真题转录/<year>`; enforce one-question-at-a-time verification and annual manifests without touching existing circuit classification notes or using mathematics naming/tags.
+
 - `skill-math-past-paper-cognitive-evaluator/SKILL.md`
   - Read and execute for the second-stage cognitive evaluation: isolate the question from its solution, retrieve and verify candidate Canvas files, pass only the selected Canvas set into the blind mind-gap simulation, freeze the baseline, then cross-check with the official solution.
 
