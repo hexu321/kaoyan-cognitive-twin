@@ -9,19 +9,26 @@ question/solution pairing, or the correctness of the official solution.
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 
-SOURCE_ROOT = Path(
-    r"E:\Flix Windows\资料库\A4专题研究\考研电路：结构"
-    r"\27年资料\电路考研真题\真题pdf"
-)
-OUTPUT_ROOT = Path(
-    r"E:\Flix Windows\资料库\A4专题研究\考研电路：结构"
-    r"\27年资料\电路考研真题\真题转录"
-)
+def find_workspace_root() -> Path:
+    env = os.environ.get("FLIX_WINDOWS_ROOT") or os.environ.get("WORKSPACE_ROOT")
+    if env:
+        return Path(env)
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        if (parent / ".windsurf" / "skills").is_dir():
+            return parent
+    return Path.cwd()
+
+
+WORKSPACE_ROOT = find_workspace_root()
+SOURCE_ROOT = WORKSPACE_ROOT / "资料库" / "A4专题研究" / "考研电路：结构" / "27年资料" / "电路考研真题" / "真题pdf"
+OUTPUT_ROOT = WORKSPACE_ROOT / "资料库" / "A4专题研究" / "考研电路：结构" / "27年资料" / "电路考研真题" / "真题转录"
 SOURCE_LINK_PREFIX = (
     "A4专题研究/考研电路：结构/27年资料/电路考研真题/真题pdf/"
 )

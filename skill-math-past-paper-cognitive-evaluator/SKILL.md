@@ -15,7 +15,7 @@ description: 对考研数学真题执行严格状态机式认知评测：安全�
 
 详细 JSON schema、provenance、incident 与 writeback 契约必须同时遵守：
 
-`E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-cognitive-evaluator\references\v2-contracts.md`
+`skill-math-past-paper-cognitive-evaluator\references\v2-contracts.md`
 
 ---
 
@@ -94,21 +94,21 @@ python evaluation_status.py "<年份目录或单题Markdown绝对路径>"
 
 按实际操作读取：
 
-- `E:\Flix Windows\.windsurf\skills\obsidian-markdown\SKILL.md`
+- `.windsurf\skills\obsidian-markdown\SKILL.md`
 - 修改 Obsidian 内容时：
-  `E:\Flix Windows\.windsurf\skills\obsidian-user-editing-habits\SKILL.md`
+  `.windsurf\skills\obsidian-user-editing-habits\SKILL.md`
 - 读取 Canvas 时：
-  `E:\Flix Windows\.windsurf\skills\canvas-reader\SKILL.md`
+  `.windsurf\skills\canvas-reader\SKILL.md`
 - Canvas 候选检索：
-  `E:\Flix Windows\.windsurf\skills\math-canvas-knowledge-indexer\SKILL.md`
+  `.windsurf\skills\math-canvas-knowledge-indexer\SKILL.md`
 
 固定 Python：
 
-`C:\Users\19834\AppData\Local\Programs\Python\Python312\python.exe`
+`python`
 
 本 Skill scripts：
 
-`E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-cognitive-evaluator\scripts`
+`.windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-cognitive-evaluator\scripts`
 
 ---
 
@@ -176,7 +176,7 @@ python run_canvas_retrieval.py "<当前题.md>" ^
 
 该 wrapper 内部固定复用用户现有程序：
 
-`E:\Flix Windows\.windsurf\skills\math-canvas-knowledge-indexer\scripts\rank_canvas_candidates.py`
+`.windsurf\skills\math-canvas-knowledge-indexer\scripts\rank_canvas_candidates.py`
 
 并固定：
 

@@ -1,6 +1,6 @@
 ---
 name: skill-math-past-paper-preprocessor
-description: 将考研数学历年真题 PDF 与对应解析 PDF 按官方顺序逐题处理：一题一闭环地读取原题与解析、配对、转写、整理标准解答，并生成统一命名的 Obsidian 真题笔记、年度状态与处理报告。用于 E:\Flix Windows\资料库\A4专题研究\B12考研数学题目\2027年真题 下的真题预处理；不做知识点分类、Canvas 匹配或熟练度预测。
+description: 将考研数学历年真题 PDF 与对应解析 PDF 按官方顺序逐题处理：一题一闭环地读取原题与解析、配对、转写、整理标准解答，并生成统一命名的 Obsidian 真题笔记、年度状态与处理报告。用于 资料库\A4专题研究\B12考研数学题目\2027年真题 下的真题预处理；不做知识点分类、Canvas 匹配或熟练度预测。
 ---
 
 # 数学真题逐题预处理
@@ -27,15 +27,15 @@ description: 将考研数学历年真题 PDF 与对应解析 PDF 按官方顺序
 
 1. 遵守工作区根目录 `AGENTS.md`。
 2. 完整读取：
-   - `E:\Flix Windows\.windsurf\skills\obsidian-markdown\SKILL.md`
-   - `E:\Flix Windows\.windsurf\skills\obsidian-user-editing-habits\SKILL.md`
+   - `.windsurf\skills\obsidian-markdown\SKILL.md`
+   - `.windsurf\skills\obsidian-user-editing-habits\SKILL.md`
 3. 原题 PDF 与解析 PDF 始终只读，不修改原文件内容。
 
 ## 固定根目录
 
 真题处理根目录固定为：
 
-`E:\Flix Windows\资料库\A4专题研究\B12考研数学题目\2027年真题`
+`资料库\A4专题研究\B12考研数学题目\2027年真题`
 
 第一次运行时，在根目录下保证存在两个一级文件夹：
 
@@ -86,8 +86,8 @@ description: 将考研数学历年真题 PDF 与对应解析 PDF 按官方顺序
 推荐命令：
 
 ```powershell
-& "C:\Users\19834\AppData\Local\Programs\Python\Python312\python.exe" `
-  "E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-preprocessor\scripts\render_pair_pdf_pages.py" `
+& "python" `
+  ".windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-preprocessor\scripts\render_pair_pdf_pages.py" `
   --problem-pdf "<problem_pdf_path>" `
   --solution-pdf "<solution_pdf_path>" `
   --out "<年份题目\\年份\\临时工作目录>"

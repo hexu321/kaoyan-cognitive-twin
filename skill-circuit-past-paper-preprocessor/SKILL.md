@@ -26,23 +26,23 @@ argument-hint: <起始年份或按顺序给出的年份列表>
 - **禁止调用 DevSpace、@DevSpace、DevSpace MCP、DevSpace shell/read/write/edit、DevSpace 子 Agent 或以 DevSpace 为中转执行任何环节**。即使 DevSpace 已连接或看起来更方便也不得使用。
 - 使用 Codex 的原生终端在本机执行已有渲染脚本和校验脚本；依据 Codex 当前使用的 shell 选择正确的调用语法。不要把运行脚本解释为调用 DevSpace。
 - PDF 转成 PNG 后，必须**通过 Codex 原生图片查看能力逐张目视确认当前题及其解析**；不能把 PDF 文字层、文件名、OCR、旧分类笔记或脚本输出当作已目视核验。不得声称未实际打开的图已经检查过。
-- 若当前 Codex 会话不能访问 `E:\Flix Windows`、缺少原生图片查看能力或不能执行必需的本机命令，应在当前题停止并如实报告缺失能力；**不得回退到 DevSpace、跳题或伪造验证结果**。
+- 若当前 Codex 会话不能访问 `.`、缺少原生图片查看能力或不能执行必需的本机命令，应在当前题停止并如实报告缺失能力；**不得回退到 DevSpace、跳题或伪造验证结果**。
 - 工作区中的一般工具偏好不覆盖此项用户指定的 Codex-only 限制；本 Skill 的文件、目录和执行边界仍须遵守 `AGENTS.md` 的其他规定。
 
 ## 执行前必须阅读
 
-1. `E:\Flix Windows\AGENTS.md`
-2. `E:\Flix Windows\.windsurf\skills\obsidian-markdown\SKILL.md`
-3. `E:\Flix Windows\.windsurf\skills\obsidian-user-editing-habits\SKILL.md`
-4. **【摘要自】** `E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-preprocessor\SKILL.md` 的 Step 0–4（借用渲染、逐题闭环、状态恢复、年度报告原则；**本文件的电路路径、名称、标签和电路专业核验优先，不得直接运行数学版的输出步骤**）。
+1. `AGENTS.md`
+2. `.windsurf\skills\obsidian-markdown\SKILL.md`
+3. `.windsurf\skills\obsidian-user-editing-habits\SKILL.md`
+4. **【摘要自】** `skill-math-past-paper-preprocessor\SKILL.md` 的 Step 0–4（借用渲染、逐题闭环、状态恢复、年度报告原则；**本文件的电路路径、名称、标签和电路专业核验优先，不得直接运行数学版的输出步骤**）。
 
 使用现有渲染脚本，不创建第二套渲染器：
 
-`E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-preprocessor\scripts\render_pair_pdf_pages.py`
+`.windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-preprocessor\scripts\render_pair_pdf_pages.py`
 
 验证程序位于本 Skill：
 
-`E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-circuit-past-paper-preprocessor\scripts\validate_transcription.py`
+`.windsurf\skills\kaoyan-cognitive-twin\skill-circuit-past-paper-preprocessor\scripts\validate_transcription.py`
 
 **注意**：原始 PDF 始终只读。既有分类资料可用于了解目录历史，但不得用作逐题转录的权威证据。
 
@@ -50,11 +50,11 @@ argument-hint: <起始年份或按顺序给出的年份列表>
 
 源 PDF 目录（只读）：
 
-`E:\Flix Windows\资料库\A4专题研究\考研电路：结构\27年资料\电路考研真题\真题pdf`
+`资料库\A4专题研究\考研电路：结构\27年资料\电路考研真题\真题pdf`
 
 转录输出目录：
 
-`E:\Flix Windows\资料库\A4专题研究\考研电路：结构\27年资料\电路考研真题\真题转录`
+`资料库\A4专题研究\考研电路：结构\27年资料\电路考研真题\真题转录`
 
 每年一个子目录，布局为：
 
@@ -106,7 +106,7 @@ argument-hint: <起始年份或按顺序给出的年份列表>
 渲染命令（在 **Codex 自带终端工具**中使用本机 Python 解释器；以下为 Git Bash 调用形式，若 Codex 当前 shell 为 PowerShell 7，则在命令前加调用运算符 `&`）：
 
 ~~~bash
-"C:\Users\19834\AppData\Local\Programs\Python\Python312\python.exe" "E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-preprocessor\scripts\render_pair_pdf_pages.py" --problem-pdf "<真题pdf目录>\YYYY年真题.pdf" --solution-pdf "<真题pdf目录>\YYYY年解析.pdf" --out "<真题转录目录>\YYYY\.work\pages"
+"python" ".windsurf\skills\kaoyan-cognitive-twin\skill-math-past-paper-preprocessor\scripts\render_pair_pdf_pages.py" --problem-pdf "<真题pdf目录>\YYYY年真题.pdf" --solution-pdf "<真题pdf目录>\YYYY年解析.pdf" --out "<真题转录目录>\YYYY\.work\pages"
 ~~~
 
 推荐结构（`manifest.json`）的必需字段：
@@ -187,7 +187,7 @@ argument-hint: <起始年份或按顺序给出的年份列表>
 再执行本 Skill 的只读机械校验：
 
 ~~~bash
-"C:\Users\19834\AppData\Local\Programs\Python\Python312\python.exe" "E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-circuit-past-paper-preprocessor\scripts\validate_transcription.py" --year YYYY --question N
+"python" ".windsurf\skills\kaoyan-cognitive-twin\skill-circuit-past-paper-preprocessor\scripts\validate_transcription.py" --year YYYY --question N
 ~~~
 
 **脚本只能验证机械结构、来源引用、文件是否存在和 SHA-256；脚本通过不等于视觉/公式语义正确。** 必须先由模型对当前题做原图逐项核验，再以脚本通过作为写入 `verified` 的第二道门。
@@ -279,7 +279,7 @@ date_creation: YYYY-MM-DD
 5. 只有至此才允许开始指定顺序中的下一年份。
 
 ~~~bash
-"C:\Users\19834\AppData\Local\Programs\Python\Python312\python.exe" "E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-circuit-past-paper-preprocessor\scripts\validate_transcription.py" --year YYYY --check-year
+"python" ".windsurf\skills\kaoyan-cognitive-twin\skill-circuit-past-paper-preprocessor\scripts\validate_transcription.py" --year YYYY --check-year
 ~~~
 
 **验证通过的范围要如实报告**：机器校验是必要条件，原卷与解析的语义、图形正确性仍须逐题目视确认。不能仅凭页图成功生成、旧分类文件存在或 manifest 写出就声称整年完成。
@@ -288,7 +288,7 @@ date_creation: YYYY-MM-DD
 
 ~~~text
 请严格执行下面的 Skill（执行前先阅读原文）：
-E:\Flix Windows\.windsurf\skills\kaoyan-cognitive-twin\skill-circuit-past-paper-preprocessor\SKILL.md
+skill-circuit-past-paper-preprocessor\SKILL.md
 
 输入：
 - 年份顺序：2007 → 2008 → 2009
